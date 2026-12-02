@@ -266,6 +266,7 @@
   <string name="tool_wait_for_text">Wait for text</string>
   <string name="tool_wait_for_package">Wait for app</string>
   <string name="tool_open_system_panel">Open system panel</string>
+  <string name="tool_virtual_display">Virtual display</string>
   <string name="tool_search_apps">Search apps</string>
   <string name="tool_launch_app">Launch app</string>
   <string name="tool_open_uri">Open with app</string>

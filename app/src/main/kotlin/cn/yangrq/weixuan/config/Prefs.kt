@@ -67,6 +67,13 @@ internal object Prefs {
         const val AGENT_IMAGE_TOOLS = "agent_image_tools"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
 
+        /**
+         * 长任务上下文（12K）。默认关：日常 8K 足够，12K 会多预留约 864MB KV，
+         * 且一旦真的把历史填到 6K+，decode 会从 10~14 tok/s 掉到 4~5 tok/s。
+         * 仅当 20+ 步、需要保留长历史时打开；**下次加载模型生效**。
+         */
+        const val AGENT_LONG_CONTEXT = "agent_long_context"
+
         /** 全部布尔开关及其默认值。 */
         val BOOLEAN_DEFAULTS: Map<String, Boolean> = mapOf(
             POWER_KEY_TAKEOVER to false,
@@ -92,7 +99,9 @@ internal object Prefs {
             AGENT_TOOL_DISCOVERY to true,
             // ★ 本地图像生成（GPU/Vulkan）。默认关：
             // ① 需要先下载 SD 模型（约 2GB）才有意义；② 出图期间会暂停 LLM 服务。
-            AGENT_IMAGE_TOOLS to false
+            AGENT_IMAGE_TOOLS to false,
+            // ★ 长任务 12K 上下文。默认关：日常 8K 足够，避免无谓的 KV 预留与长上下文减速。
+            AGENT_LONG_CONTEXT to false
         )
 
         /** 由 Eta Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -106,6 +115,7 @@ internal object Prefs {
             AGENT_PLAIN_TEXT,
             AGENT_TOOL_DISCOVERY,
             AGENT_IMAGE_TOOLS,
+            AGENT_LONG_CONTEXT,
         )
     }
 

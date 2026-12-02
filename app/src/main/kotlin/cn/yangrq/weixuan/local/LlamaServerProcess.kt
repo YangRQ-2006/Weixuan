@@ -75,6 +75,12 @@ object LlamaServerProcess {
     private const val SLOT_MAX_BYTES = 1200L * 1024 * 1024
 
     /**
+     * f16 KV 的实测体积：约 147 KB/token（见 [pruneStaleSlots] 注释）。
+     * 用来在**写盘之前**估算快照大小，避免「先写 1.2GB 再删」这种纯浪费。
+     */
+    private const val SLOT_BYTES_PER_TOKEN = 147L * 1024
+
+    /**
      * 加载状态机（2026-09-30 新增）。
      *
      * 存在的原因：Agent 侧过去用 [isRunning]（= 本进程是否持有子进程句柄）判断"要不要等
@@ -667,11 +673,24 @@ object LlamaServerProcess {
      */
     private fun scheduleSlotSave(port: Int, slotName: String, slotDir: File) {
         slotSaveJob?.cancel()
+        // 2026-12-02 功耗修复（按收益排序的第一项）：**写盘前按体积闸门**。
+        // 旧逻辑是「先 save 再判断 n_written > SLOT_MAX_BYTES 就删」——8k 上下文 f16 KV ≈1.2GB，
+        // 等于每次冷启动都完整写一遍再删掉，纯属拿闪存带宽和电量换 0 收益。
+        // 现在用 f16 实测值估算，超过上限直接跳过；跨重启前缀复用只在装得下时才做。
+        val estimatedBytes = activeContextSize.toLong() * SLOT_BYTES_PER_TOKEN
+        if (estimatedBytes > SLOT_MAX_BYTES) {
+            Log.i(
+                TAG,
+                "跳过 slot 快照：估算 ${estimatedBytes / 1048576}MB > 上限 ${SLOT_MAX_BYTES / 1048576}MB" +
+                    "（写盘成本高于省下的 prefill，不再做无效写入）",
+            )
+            return
+        }
         slotSaveJob = slotScope.launch {
             // 先等一会儿，让 Agent 有机会发出第一轮请求（首轮之后槽里才有 System Prompt 的 KV）
             delay(20_000)
             var attempt = 1
-            while (attempt <= 20 && process?.isAlive == true && isRunning()) {
+            while (attempt <= 8 && process?.isAlive == true && isRunning()) {
                 val resp = slotApi(port, "save", slotName)
                 if (resp != null) {
                     val nSaved = Regex("\"n_saved\"\\s*:\\s*(\\d+)").find(resp)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
@@ -693,7 +712,9 @@ object LlamaServerProcess {
                     Log.i(TAG, "slot 还是空的（n_saved=$nSaved），第 $attempt 次轮询后再试")
                 }
                 attempt++
-                delay(15_000)
+                // 退避轮询（2026-12-02）：固定 15s×20 次等于冷启动后持续 5 分钟周期性唤醒 CPU。
+                // 改成 20s→40s→80s→120s 封顶，最多 8 次，总等待窗口相近但唤醒次数减半以上。
+                delay(minOf(20_000L shl (attempt - 1), 120_000L))
             }
             Log.i(TAG, "slot 快照放弃：轮询 ${attempt - 1} 次仍未拿到非空槽（引擎已停或始终无请求）")
         }

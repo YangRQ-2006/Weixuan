@@ -29,10 +29,12 @@ internal object UserFileAccess {
             input.seek(offset.toLong())
             ByteArray(minOf(limit.toLong(), (input.length() - offset).coerceAtLeast(0)).toInt()).also { input.readFully(it) }
         }
-        val content = bytes.decodeToString()
+        val (content, consumedBytes) = Utf8Chunks.decode(bytes)
         JSONObject().put("ok", true).put("tool", "read_file").put("path", file.absolutePath)
-            .put("offset_bytes", offset).put("bytes_read", bytes.size).put("truncated", file.length() > offset.toLong() + bytes.size || content.length > 16_000)
-            .put("content", content.take(16_000))
+            .put("offset_bytes", offset).put("next_offset_bytes", offset + consumedBytes)
+            .put("bytes_read", bytes.size)
+            .put("truncated", file.length() > offset.toLong() + consumedBytes)
+            .put("content", content)
     }
 
     fun write(path: String, content: String, append: Boolean): String = operation {

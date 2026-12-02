@@ -1,6 +1,10 @@
 package cn.yangrq.weixuan
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -8,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import cn.yangrq.weixuan.agent.model.AgentToolResultBudget
+import cn.yangrq.weixuan.agent.runtime.AgentExecutionService
 import cn.yangrq.weixuan.agent.skill.SkillRuntime
 import cn.yangrq.weixuan.agent.device.RootAccess
 import cn.yangrq.weixuan.agent.terminal.TerminalRuntime
@@ -74,12 +79,36 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
                 if (LocalSettings.localServerEnabled) return
+                // 任务仍在跑（推理/Agent 租约未释放）时不能抽走 llama-server。
+                if (AgentExecutionService.hasActiveWork) return
                 applicationScope.launch {
                     runCatching { GenieXLocalEngine.unload() }
                         .onFailure { Log.w("EtaApp", "后台卸载引擎失败：${it.message}") }
                 }
             }
         })
+
+        // 2026-12-02 低功耗：熄屏即卸载引擎（非服务器模式、且没有进行中的任务）。
+        // onStop 覆盖不到两种情况：① Activity 仍在前台但用户按电源键熄屏；② 浮窗/前台服务
+        // 让进程一直算「可见」。这两种情况下 2.5GB 权重映射白白占着 DDR 与页缓存，
+        // 熄屏后没有任何推理在跑，留着只是浪费。重新打开时按需加载，已有 slot 快照兜底冷启动。
+        runCatching {
+            registerReceiver(
+                object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+                        if (LocalSettings.localServerEnabled) return
+                        if (AgentExecutionService.hasActiveWork) return
+                        applicationScope.launch {
+                            runCatching { GenieXLocalEngine.unload() }
+                                .onFailure { Log.w("EtaApp", "熄屏卸载引擎失败：${it.message}") }
+                        }
+                    }
+                },
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                Context.RECEIVER_NOT_EXPORTED,
+            )
+        }.onFailure { Log.w("EtaApp", "注册熄屏监听失败：${it.message}") }
         // 本地模型（GenieX NPU/GPU）：仅在用户开启时启动回环 OpenAI 兼容服务；
         // 未开启则完全不初始化 SDK、不占用内存。
         // 顺序约束：先 bind 端口再 initialize SDK——SDK 原生初始化可能耗时数十秒，

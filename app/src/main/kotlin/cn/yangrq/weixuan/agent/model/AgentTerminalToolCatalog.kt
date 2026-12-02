@@ -152,7 +152,7 @@ internal object AgentTerminalToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "read_file",
-                    description = "读取 Android 文件内容。适合读取配置、日志、小文本文件；大文件用 offset_bytes/max_bytes 分段读取。",
+                    description = "读取 Android 文件内容。适合读取配置、日志、小文本文件；大文件分段读取时，下一段用上次结果里的 next_offset_bytes 作为 offset_bytes，不要自己按字符数累加（中文等多字节文本会错位）。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(

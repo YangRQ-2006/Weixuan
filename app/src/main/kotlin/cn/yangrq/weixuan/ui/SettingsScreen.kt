@@ -337,6 +337,19 @@ private fun SettingsPageContent(
                     )
 
                     EtaPreferenceDivider()
+                    // 长任务上下文（2026-12-02）：日常 8K，只有 20+ 步长任务才需要 12K。
+                    // 12K 会多预留约 864MB KV，且长上下文本身会拖慢 decode，所以不默认开。
+                    SwitchPref(
+                        context = context,
+                        prefs = agentPrefs,
+                        title = "长任务上下文（12K）",
+                        summary = "为 20+ 步的长任务保留更长历史；窗口更大、每步略慢，下次加载模型生效。日常任务保持关闭。",
+                        key = Prefs.Keys.AGENT_LONG_CONTEXT,
+                        glyph = XuanGlyphType.Tools,
+                        iconTint = EtaPreferenceColors.Green,
+                    )
+
+                    EtaPreferenceDivider()
                     SwitchPref(
                         context = context,
                         prefs = agentPrefs,

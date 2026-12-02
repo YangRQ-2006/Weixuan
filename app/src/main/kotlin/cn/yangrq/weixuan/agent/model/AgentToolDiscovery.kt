@@ -1,6 +1,7 @@
 package cn.yangrq.weixuan.agent.model
 
 import cn.yangrq.weixuan.config.Prefs
+import kotlin.math.ln
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,30 +36,91 @@ internal object AgentToolDiscovery {
     /** 目录入口工具名。 */
     const val TOOL_NAME = "find_tools"
 
-    private const val MAX_HITS = 10
+    private const val MAX_HITS = 8
     private const val SUMMARY_CHARS = 90
 
     /**
-     * 核心常驻工具：覆盖"看一眼屏幕 → 点/滑/输 → 开应用 → 跑命令/读文件"这条日常主链路。
-     * 其余（设备查询/系统设置/闹钟/通知/记忆/技能/浏览器/文件写入/媒体/应用状态…）走发现通道。
+     * 口语 → 工具名的别名表（2026-12-02）。
+     *
+     * `find_tools` 原来只按工具名/描述做二元组匹配，"定个闹钟"能命中，
+     * 但"早上叫我""来条提醒""连一下无线"这类口语经常落空；一旦落空，
+     * 模型就会拿近似工具硬顶（实测选对率会从 84.6% 掉到 50%）。
+     * 这里把高频中文口语直接映射到工具名，命中后额外加分。
+     */
+    private val ALIASES: Map<String, Set<String>> = mapOf(
+        "闹钟" to setOf("set_alarm", "list_alarms"),
+        "叫我" to setOf("set_alarm"),
+        "提醒" to setOf("set_alarm", "set_timer", "search_calendar_events"),
+        "定时" to setOf("set_timer", "list_active_timers"),
+        "计时" to setOf("set_timer", "list_active_timers"),
+        "倒计时" to setOf("set_timer", "list_active_timers"),
+        "通知" to setOf("recent_notifications", "search_notification_history", "open_system_panel"),
+        "短信" to setOf("read_sms_code", "search_messages"),
+        "验证码" to setOf("read_sms_code", "recent_notifications"),
+        "音量" to setOf("set_volume", "media_control"),
+        "亮度" to setOf("set_setting"),
+        "蓝牙" to setOf("set_device_state", "get_setting"),
+        "wifi" to setOf("wifi_credentials", "network_info", "set_device_state"),
+        "无线" to setOf("wifi_credentials", "network_info", "set_device_state"),
+        "网络" to setOf("network_info", "wifi_credentials"),
+        "设置" to setOf("get_setting", "set_setting"),
+        "剪贴板" to setOf("set_clipboard", "get_clipboard", "search_clipboard_history"),
+        "复制" to setOf("set_clipboard"),
+        "粘贴" to setOf("paste_text", "set_clipboard"),
+        "文件" to setOf("search_files", "read_file", "write_file", "list_directory"),
+        "下载" to setOf("search_downloads", "list_directory"),
+        "浏览器" to setOf("browser_use", "open_uri"),
+        "网页" to setOf("browser_use", "open_uri"),
+        "技能" to setOf("skills_list", "skills_read", "skills_list_curated"),
+        "记忆" to setOf("memory_get", "memory_write"),
+        "图片" to setOf("read_image", "search_media", "search_qq_chat_images", "search_wechat_chat_images"),
+        "照片" to setOf("search_media", "read_image"),
+        "位置" to setOf("get_current_location", "search_saved_places"),
+        "导航" to setOf("get_current_location", "open_uri"),
+        "联系人" to setOf("search_contacts"),
+        "日历" to setOf("search_calendar_events"),
+        "日程" to setOf("search_calendar_events"),
+        "订单" to setOf("search_personal_orders"),
+        "健康" to setOf("get_health_summary"),
+        "录音" to setOf("search_recordings", "search_coloros_recordings", "search_recording_summaries"),
+        "通话" to setOf("search_call_history"),
+        "日志" to setOf("get_logcat"),
+        "内存" to setOf("top_memory_apps", "device_status"),
+        "存储" to setOf("top_storage_apps", "search_files"),
+        "应用" to setOf("app_state_control", "search_apps", "recent_app_activity"),
+        "卸载" to setOf("app_state_control"),
+        "安装" to setOf("app_state_control", "skills_install_from_github"),
+        "状态" to setOf("device_status", "get_device_environment"),
+        "飞行" to setOf("set_device_state"),
+        "热点" to setOf("set_device_state"),
+        "锁屏" to setOf("set_device_state"),
+        "截图" to setOf("observe_screen", "read_image"),
+        "返回" to setOf("press_key"),
+        "主页" to setOf("press_key"),
+        "最近任务" to setOf("press_key"),
+    )
+
+    /**
+     * 核心常驻工具（2026-12-02 从 16 收到 12）。
+     *
+     * 只保留"看一眼屏幕 → 点/滑/输 → 开应用 → 验证"这条最短主链路。
+     * 注意：**不是**简单砍白名单。2026-10-04 的静态 12 工具实验把选对率从 84.6% 打到 50%，
+     * 所以这里砍掉的 `tap_area / wait / long_press / search_apps / read_file` 全部仍在
+     * `find_tools` 的检索范围内，模型需要时会自动挂回来；前提是检索质量足够好（见 [discover]）。
      */
     val CORE_TOOL_NAMES: Set<String> = setOf(
         "get_current_context",
         "observe_screen",
-        "wait",
-        "wait_for_text",
         "tap",
         "tap_element",
-        "tap_area",
-        "long_press",
-        "swipe",
         "scroll",
+        "type_text",
         "press_key",
-        "input_text",
         "launch_app",
-        "search_apps",
+        "wait_for_text",
+        "long_press_element",
+        "swipe",
         "terminal",
-        "read_file",
     )
 
     fun isEnabled(): Boolean = Prefs.isEnabled(Prefs.Keys.AGENT_TOOL_DISCOVERY)
@@ -74,7 +136,7 @@ internal object AgentToolDiscovery {
                     "description",
                     "按关键词查找工具。默认只加载常用工具；当你要做的事在当前工具列表里找不到对应工具时，" +
                         "先用本工具查询（例如「闹钟」「通知」「系统设置」「技能」「浏览器」「记忆」「文件写入」）。" +
-                        "命中的工具会在下一轮出现在工具列表里，然后按正常方式调用它们。query 可用中文或英文关键词。"
+                        "命中工具会在下一轮出现在工具列表里，然后按正常方式调用它们。query 可用中文口语或英文关键词。"
                 )
                 .put(
                     "parameters",
@@ -116,25 +178,59 @@ internal object AgentToolDiscovery {
      * 文本结果直接作为 `find_tools` 的工具结果回给模型。
      */
     fun discover(query: String, all: JSONArray): Discovery {
-        val tokens = tokenize(query)
-        val scored = ArrayList<Triple<Int, String, String>>()
+        val rawQuery = query.trim().lowercase()
+        if (rawQuery.isEmpty()) {
+            return Discovery(emptySet(), noMatchContent(query))
+        }
+        val tokens = tokenize(rawQuery)
+        // 先把所有工具展开成检索文档，算一遍 IDF：越少见的词权重越高，
+        // 避免 "open / get / tool" 这类高频词把真正相关的工具挤掉。
+        data class Doc(val name: String, val desc: String, val haystack: String, val tokens: Set<String>)
+
+        val docs = ArrayList<Doc>(all.length())
         for (i in 0 until all.length()) {
             val fn = all.optJSONObject(i)?.optJSONObject("function") ?: continue
             val name = fn.optString("name")
             if (name.isEmpty() || name == TOOL_NAME) continue
             val description = fn.optString("description")
-            val lowerName = name.lowercase()
             val haystack = (name + " " + description).lowercase()
-            var score = 0
+            docs += Doc(name, description, haystack, tokenize(haystack).toSet())
+        }
+        if (docs.isEmpty()) return Discovery(emptySet(), noMatchContent(query))
+
+        val df = HashMap<String, Int>()
+        for (doc in docs) {
+            for (token in doc.tokens) df[token] = (df[token] ?: 0) + 1
+        }
+        val total = docs.size.toDouble()
+        fun idf(token: String): Double = 1.0 + ln((total + 1.0) / ((df[token] ?: 0) + 1.0))
+
+        val scored = ArrayList<Triple<Double, String, String>>()
+        for (doc in docs) {
+            val lowerName = doc.name.lowercase()
+            val nameTokens = tokenize(lowerName).toSet()
+            var score = 0.0
             for (token in tokens) {
                 if (token.isEmpty()) continue
-                if (lowerName.contains(token)) score += 4 else if (haystack.contains(token)) score += 1
+                when {
+                    lowerName == token -> score += 8.0
+                    token in nameTokens -> score += 6.0 * idf(token)
+                    token in doc.tokens -> score += 2.0 * idf(token)
+                }
             }
-            if (score > 0) {
-                scored += Triple(score, name, description.replace('\n', ' ').take(SUMMARY_CHARS))
+            // 整句出现在名字/描述里，额外加分（例如 "read_sms_code" 命中 "sms code"）。
+            if (rawQuery.length >= 2 && doc.haystack.contains(rawQuery)) score += 4.0
+            // 口语别名：命中一个就加 7 分，足够把冷门但正确的工具顶上来。
+            for ((alias, names) in ALIASES) {
+                if (alias in rawQuery && doc.name in names) score += 7.0
+            }
+            if (score > 0.0) {
+                scored += Triple(score, doc.name, doc.desc.replace('\n', ' ').take(SUMMARY_CHARS))
             }
         }
-        val hits = scored.sortedByDescending { it.first }.take(MAX_HITS)
+        val hits = scored.sortedWith(compareByDescending<Triple<Double, String, String>> { it.first }
+            .thenBy { it.second })
+            .take(MAX_HITS)
         val matched = JSONArray()
         val names = LinkedHashSet<String>()
         for ((_, name, summary) in hits) {
@@ -157,6 +253,14 @@ internal object AgentToolDiscovery {
             .toString()
         return Discovery(names, content)
     }
+
+    private fun noMatchContent(query: String): String = JSONObject()
+        .put("ok", true)
+        .put("query", query)
+        .put("matched_count", 0)
+        .put("matched", JSONArray())
+        .put("note", "查询为空。请用一个中文或英文能力关键词重试。")
+        .toString()
 
     /**
      * 极简分词：抽 ASCII 词（≥2 字符）+ 中文二元组。

@@ -232,6 +232,7 @@
   <string name="tool_wait_for_text">等待文字</string>
   <string name="tool_wait_for_package">等待應用程式</string>
   <string name="tool_open_system_panel">系統面板</string>
+  <string name="tool_virtual_display">虛擬螢幕</string>
   <string name="tool_search_apps">搜尋應用程式</string>
   <string name="tool_launch_app">開啟應用程式</string>
   <string name="tool_open_uri">使用應用程式開啟</string>

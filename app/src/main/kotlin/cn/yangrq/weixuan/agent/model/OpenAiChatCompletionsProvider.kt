@@ -33,6 +33,26 @@ private const val TAG = "OpenAiTools"
 private const val MAX_OUTPUT_TOKENS = 2048
 
 /**
+ * 本地 Agent 单步（带工具）的输出上限（2026-12-02）。
+ *
+ * GUI 的一步只需要一个工具调用 JSON，实测 30~80 token；给 320 是"失控保护"，
+ * 不是让模型写长文。云端/纯聊天不受影响。单步输出从 100~300 token 压到
+ * 30~80 token，decode 时间能直接省掉一半以上（decode 是每 token 一次全量 KV 读）。
+ */
+private const val LOCAL_TOOL_OUTPUT_TOKENS = 320
+
+/**
+ * 历史 token 硬上限（2026-12-02）。
+ *
+ * 之前历史配额 = 可用额度 × 50%：ctx 8192 时会涨到 3328，工具再拿 3328，
+ * 真实上下文很容易回到 6K+，decode 从 14.5 掉到 4~5 tok/s —— 窗口扩了，速度却没了。
+ * 这里把历史压在 1800 以内，配合工具按需加载（~1.5K）把每步输入稳定在 3K 左右。
+ * 注意：这是**硬上限**，不随 ctx 放大；12K 长任务模式也保持同一预算，只在需要时
+ * 由上层显式提高（后续 P1 的压缩/分层记忆再动）。
+ */
+private const val LOCAL_HISTORY_TOKEN_CAP = 1800
+
+/**
  * 本地工具 schema 的 token 预算（2026-10-04 按实测重定）。
  *
  * **实测数据**（脚本见 `scripts/bench/agent_eval.py`，服务端 `usage.prompt_tokens`）：
@@ -239,10 +259,14 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
     private fun applyLocalThinkingSwitch(
         messages: JSONArray,
         config: AgentModelClient.ModelConfig,
+        hasTools: Boolean = false,
     ): JSONArray {
-        if (LocalSettings.thinkingEnabled) return messages
-        val url = config.baseUrl
-        if (!url.contains("127.0.0.1") && !url.contains("localhost")) return messages
+        val isLocal = config.baseUrl.contains("127.0.0.1") || config.baseUrl.contains("localhost")
+        // Agent 单步（带工具）默认关思考：一步只需要一个动作，思考 token 往往比动作本身还长。
+        // 纯聊天仍尊重用户的全局开关。
+        val disable = !LocalSettings.thinkingEnabled || (hasTools && isLocal)
+        if (!disable) return messages
+        if (!isLocal) return messages
         if (messages.length() == 0) return messages
         // Qwen3 官方软开关须落在"最后一条 user 消息"末尾（放 system 中不生效）
         for (i in messages.length() - 1 downTo 0) {
@@ -283,12 +307,16 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
     private fun applyLocalThinkingTemplateKwargs(
         request: JSONObject,
         config: AgentModelClient.ModelConfig,
+        hasTools: Boolean = false,
     ) {
         val url = config.baseUrl
         if (!url.contains("127.0.0.1") && !url.contains("localhost")) return
+        // 带工具的 Agent 单步强制关思考（与 applyLocalThinkingSwitch 保持一致）；
+        // 纯聊天仍按用户全局开关。
+        val thinking = if (hasTools) false else LocalSettings.thinkingEnabled
         request.put(
             "chat_template_kwargs",
-            JSONObject().put("enable_thinking", LocalSettings.thinkingEnabled),
+            JSONObject().put("enable_thinking", thinking),
         )
     }
 
@@ -324,12 +352,17 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
     private fun trimHistory(messages: JSONArray): JSONArray {
         if (messages.length() == 0) return messages
         val budget = localHistoryBudget()
+        val estimated = estimateHistoryTokens(messages)
+        // 关键：只在**真的超预算**时才裁，且一次裁到 60%，形成"台阶式"压缩。
+        // 旧实现每轮都贴着预算裁，前缀每步都变 → llama-server 前缀缓存全废、每步重付全量 prefill。
+        if (estimated <= budget) return messages
+        val target = (budget * 3 / 5).coerceAtLeast(600)
         var total = 0
         var start = messages.length()
         var i = messages.length() - 1
         while (i >= 0) {
-            val cost = ((messages.optJSONObject(i)?.toString()?.length ?: 0) / 3) + 4
-            if (total + cost > budget) break
+            val cost = estimateHistoryTokens(JSONArray().put(messages.optJSONObject(i))) + 4
+            if (total + cost > target) break
             total += cost
             start = i
             i--
@@ -347,8 +380,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         }
         Log.i(
             TAG,
-            "历史按 token 预算压缩：${messages.length()} 条 → ${out.length()} 条（估算 $total token，" +
-                "预算 $budget）",
+            "历史超预算：${messages.length()} 条 → ${out.length()} 条（估算 $estimated token，" +
+                "预算 $budget，压到 $target）",
         )
         return out
     }
@@ -377,7 +410,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         // 手势
         "tap", "tap_element", "long_press_element", "swipe", "scroll",
         // 文本输入
-        "input_text", "press_key", "set_clipboard", "get_clipboard",
+        "type_text", "press_key", "set_clipboard", "get_clipboard",
         // 等待与校验
         "wait", "wait_for_text",
         // 文件
@@ -395,7 +428,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
     /** 核心兜底白名单（比精选集更小，仅当精选集仍超预算时才启用）。 */
     private val coreToolNames = setOf(
         "get_current_context", "launch_app", "search_apps",
-        "tap", "tap_element", "input_text", "press_key", "swipe",
+        "tap", "tap_element", "type_text", "press_key", "swipe",
         "observe_screen", "wait", "wait_for_text", "run_command",
     )
 
@@ -537,9 +570,12 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
     private fun localPromptBudget(ctx: Int): Int =
         (ctx - LOCAL_OUTPUT_RESERVE_TOKENS - LOCAL_PROMPT_SAFETY_TOKENS).coerceAtLeast(1200)
 
-    /** 历史配额 = 可用额度 × [LOCAL_HISTORY_SHARE_PERCENT]，另一半留给工具。 */
+    /** 历史配额 = min(可用额度 × [LOCAL_HISTORY_SHARE_PERCENT], [LOCAL_HISTORY_TOKEN_CAP])。 */
     private fun localHistoryBudget(): Int =
-        (localPromptBudget(localCtx()) * LOCAL_HISTORY_SHARE_PERCENT / 100).coerceAtLeast(600)
+        minOf(
+            localPromptBudget(localCtx()) * LOCAL_HISTORY_SHARE_PERCENT / 100,
+            LOCAL_HISTORY_TOKEN_CAP,
+        ).coerceAtLeast(600)
 
     private fun buildRequestJson(
         config: AgentModelClient.ModelConfig,
@@ -552,14 +588,19 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             baseUrl = config.baseUrl,
             providerType = config.providerType,
         )
+        val hasTools = tools.length() > 0
+        val isLocal = ProviderUrls.isLoopbackUrl(config.baseUrl)
+        // 本地 Agent 的一步只需要一个工具调用 JSON；给 320 是失控保护。
+        // 纯聊天/云端仍用 2048，避免误伤长回答。
+        val maxOutput = if (hasTools && isLocal) LOCAL_TOOL_OUTPUT_TOKENS else MAX_OUTPUT_TOKENS
         val finalMessages = OpenAiRequestMessages.forChatCompletions(
-            applyLocalThinkingSwitch(trimHistory(messages), config),
+            applyLocalThinkingSwitch(trimHistory(messages), config, hasTools),
         )
         return JSONObject()
             .put("model", config.model)
             .put("stream", true)
             // 单轮输出上限：decode 是持续满载，限制失控长生成（见 MAX_OUTPUT_TOKENS）
-            .put("max_tokens", MAX_OUTPUT_TOKENS)
+            .put("max_tokens", maxOutput)
             // 让 llama.cpp 在流式结束时返回 usage（含 completion_tokens），供计算实际速率
             .put("stream_options", JSONObject().put("include_usage", true))
             .put("messages", finalMessages)
@@ -569,7 +610,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
                 if (sourceType != ProviderSourceTypes.OPENROUTER) {
                     request.put("stream_options", JSONObject().put("include_usage", true))
                 }
-                applyLocalThinkingTemplateKwargs(request, config)
+                applyLocalThinkingTemplateKwargs(request, config, hasTools)
                 mergeExtraBody(request, config.extraBodyJson)
                 RequestBodyMerge.mergeCustomBody(request, config.customBody)
                 ProviderReasoning.applyOpenAiCompatibleRequest(request, config)

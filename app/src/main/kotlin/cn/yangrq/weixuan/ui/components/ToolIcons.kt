@@ -12,12 +12,13 @@ internal fun iconForTool(toolId: String): XuanGlyphType = when (toolId) {
     "observe", "observe_screen" -> XuanGlyphType.Monitor
     "click", "tap", "tap_element" -> XuanGlyphType.Tap
     "tap_area" -> XuanGlyphType.Location
+    "virtual_display" -> XuanGlyphType.Monitor
     "long_press", "long_press_element" -> XuanGlyphType.Tap
     "swipe" -> XuanGlyphType.Move
     "scroll", "scroll_element" -> XuanGlyphType.Swap
     "clipboard", "paste_text", "get_clipboard", "set_clipboard",
     "search_clipboard_history" -> XuanGlyphType.Clipboard
-    "input_text" -> XuanGlyphType.Keyboard
+    "type_text", "input_text" -> XuanGlyphType.Keyboard
     "replace_text", "search_apps", "file_search", "file_search_call", "文件搜索" ->
         XuanGlyphType.Search
     "clear_text" -> XuanGlyphType.Close

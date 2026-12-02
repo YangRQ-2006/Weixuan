@@ -24,6 +24,10 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS to true,
                 Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS to true,
                 Prefs.Keys.AGENT_THINKING_ENABLED to true,
+                Prefs.Keys.AGENT_PLAIN_TEXT to false,
+                Prefs.Keys.AGENT_TOOL_DISCOVERY to true,
+                Prefs.Keys.AGENT_IMAGE_TOOLS to false,
+                Prefs.Keys.AGENT_LONG_CONTEXT to false,
             ),
             Prefs.Keys.BOOLEAN_DEFAULTS,
         )
@@ -42,6 +46,10 @@ class PrefsDefaultsTest {
                 Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS,
                 Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS,
                 Prefs.Keys.AGENT_THINKING_ENABLED,
+                Prefs.Keys.AGENT_PLAIN_TEXT,
+                Prefs.Keys.AGENT_TOOL_DISCOVERY,
+                Prefs.Keys.AGENT_IMAGE_TOOLS,
+                Prefs.Keys.AGENT_LONG_CONTEXT,
             ),
             Prefs.Keys.LOCAL_AGENT_KEYS,
         )

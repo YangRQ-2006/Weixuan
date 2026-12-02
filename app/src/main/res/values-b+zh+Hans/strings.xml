@@ -244,6 +244,7 @@
   <string name="tool_wait_for_text">等待文本</string>
   <string name="tool_wait_for_package">等待应用</string>
   <string name="tool_open_system_panel">系统面板</string>
+  <string name="tool_virtual_display">虚拟屏</string>
   <string name="tool_search_apps">搜索应用</string>
   <string name="tool_launch_app">打开应用</string>
   <string name="tool_open_uri">用应用打开</string>

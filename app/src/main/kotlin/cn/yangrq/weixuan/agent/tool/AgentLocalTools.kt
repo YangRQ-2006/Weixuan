@@ -11,6 +11,7 @@ import cn.yangrq.weixuan.agent.device.DeviceControlUnavailableException
 import cn.yangrq.weixuan.agent.device.RootAccess
 import cn.yangrq.weixuan.agent.device.RootShellDeviceController
 import cn.yangrq.weixuan.agent.device.BoundedRootCommandExecutor
+import cn.yangrq.weixuan.agent.virtualdisplay.VirtualDisplayController
 import cn.yangrq.weixuan.agent.model.AgentModelClient
 import cn.yangrq.weixuan.agent.model.AgentScreenObservationContract
 import cn.yangrq.weixuan.agent.model.AgentSensitiveToolPolicy
@@ -98,6 +99,7 @@ internal class AgentLocalTools(
     private val closed = AtomicBoolean(false)
     private val deviceController = RootShellDeviceController(logger, screenshotExcludedPackages, rootAvailable)
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+    private val virtualDisplay = VirtualDisplayController(context, rootCommandExecutor, logger)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
         context = context,
         logger = logger,
@@ -144,6 +146,7 @@ internal class AgentLocalTools(
         publishedObservation.set(PublishedObservation())
         AgentBrowserSession.interruptAgentAction(browserRunId)
         terminalController.interruptAll()
+        virtualDisplay.close()
         rootCommandExecutor.close()
         githubSkillSource?.close()
         inspectedGitHubSnapshots.clear()
@@ -178,25 +181,28 @@ internal class AgentLocalTools(
                 "open_uri" -> textResult(openUri(args))
                 "browser_use" -> browserUse(args, toolCall.id)
                 "observe_screen" -> observeScreen(args)
-                "tap" -> textResult(tap(args))
-                "tap_area" -> textResult(tapArea(args))
-                "tap_element" -> textResult(tapElement(args))
-                "long_press" -> textResult(longPress(args))
-                "long_press_element" -> textResult(longPressElement(args))
-                "swipe" -> textResult(swipe(args))
-                "scroll" -> textResult(deviceController.scroll(args.optString("direction")))
-                "scroll_element" -> textResult(scrollElement(args))
-                "input_text" -> textResult(inputText(args))
-                "replace_text" -> textResult(replaceText(args))
-                "clear_text" -> textResult(clearText(args))
+                "tap" -> afterAction(tap(args))
+                "tap_area" -> afterAction(tapArea(args))
+                "tap_element" -> afterAction(tapElement(args))
+                "long_press" -> afterAction(longPress(args))
+                "long_press_element" -> afterAction(longPressElement(args))
+                "swipe" -> afterAction(swipe(args))
+                "scroll" -> afterAction(deviceController.scroll(args.optString("direction")))
+                "scroll_element" -> afterAction(scrollElement(args))
+                "type_text" -> afterAction(typeText(args))
+                // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
+                "input_text" -> afterAction(inputText(args))
+                "replace_text" -> afterAction(replaceText(args))
+                "clear_text" -> afterAction(clearText(args))
                 "set_clipboard" -> textResult(setClipboard(args))
                 "get_clipboard" -> textResult(getClipboard())
-                "paste_text" -> textResult(pasteText(args))
-                "press_key" -> textResult(deviceController.pressKey(args.optString("button")))
+                "paste_text" -> afterAction(pasteText(args))
+                "press_key" -> afterAction(deviceController.pressKey(args.optString("button")))
                 "wait" -> textResult(deviceController.waitMs(args.optInt("duration_ms", 1_000)))
                 "wait_for_text" -> textResult(waitForText(args))
                 "wait_for_package" -> textResult(waitForPackage(args))
                 "open_system_panel" -> textResult(deviceController.openSystemPanel(args.optString("panel")))
+                "virtual_display" -> textResult(virtualDisplayTool(args))
                 in DEVICE_TOOL_NAMES ->
                     structuredDeviceTools.execute(toolCall.name, args)
                         ?: textResult(errorResult("UNKNOWN_TOOL", "未知设备工具"))
@@ -406,6 +412,33 @@ internal class AgentLocalTools(
         )
     }
 
+    /**
+     * 成功的 GUI 动作附带一次轻量观察：只读 UI 树、不截图，节点数减半。
+     * 模型据此确认动作生效并直接用新的 observation_id 继续操作，不必再单独 observe_screen；
+     * 失败或结果未知的动作不附带，保持"先重新观察"的既有约束。
+     */
+    private fun afterAction(raw: String): AgentModelClient.ToolResult {
+        val result = runCatching { JSONObject(raw) }.getOrNull()
+        if (result == null || !result.optBoolean("ok")) return textResult(raw)
+        val before = publishedObservation.get().elements
+        val after = runCatching {
+            screenObservationProvider?.invoke(AFTER_ACTION_OPTIONS)
+                ?: deviceController.observe(
+                    includeScreenshot = false,
+                    includeUiTree = true,
+                    maxNodes = AFTER_ACTION_OPTIONS.maxNodes,
+                )
+        }.getOrElse { throwable ->
+            logger.debug { "Agent local tool after-action observation failed: type=${throwable.javaClass.simpleName}" }
+            return textResult(raw)
+        }
+        val elements = after.elementObservation ?: return textResult(raw)
+        // 新快照取代动作前的快照：旧 index 在界面变化后本就不可靠，继续保留只会让模型误用。
+        publishedObservation.set(publishedObservation.get().copy(elements = elements))
+        result.put("after", AgentAfterActionSummary.build(before, elements))
+        return textResult(result.toString())
+    }
+
     private fun tap(args: JSONObject): String {
         val point = convertPoint(
             x = args.optInt("x"),
@@ -507,6 +540,42 @@ internal class AgentLocalTools(
             index = args.optInt("index", -1),
             direction = args.optString("direction")
         )
+    }
+
+    /**
+     * 统一的文本输入：replace（默认）整体替换为 text，text 为空即清空；append 在光标处插入。
+     * 指定 index 时先确认节点来自最近一次观察；不指定时作用于当前输入焦点。
+     * submit=true 在写入成功后按输入法回车，用于搜索、发送等提交动作。
+     *
+     * 移植自上游 Eta `942315581 feat(gui): 文本输入合并为 type_text`（2026-10-07）：
+     * 模型目录此前同时暴露 input_text / replace_text / clear_text / paste_text，
+     * 小模型四选一常选错；合并成一个工具、用 mode/submit 表达差异后，选错概率显著下降。
+     */
+    private fun typeText(args: JSONObject): String {
+        val text = args.optString("text")
+        val mode = args.optString("mode", "replace").trim().lowercase(Locale.ROOT).ifBlank { "replace" }
+        val written = when (mode) {
+            "replace" -> replaceText(args)
+            "append" -> {
+                if (text.isEmpty()) return errorResult("INVALID_ARGUMENT", "append 模式的 text 不能为空")
+                if (args.optNullableInt("index") != null) {
+                    return errorResult("INVALID_ARGUMENT", "append 只作用于当前输入焦点；要写入指定输入框请用 mode=replace")
+                }
+                // 长文本走选区插入加粘贴回退，比逐字键入更稳定。
+                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args) else deviceController.inputText(text)
+            }
+            else -> return errorResult("INVALID_ARGUMENT", "mode 只能是 replace 或 append")
+        }
+        val json = runCatching { JSONObject(written) }.getOrNull() ?: return written
+        json.put("tool", "type_text").put("mode", mode)
+        if (!json.optBoolean("ok") || !args.optBoolean("submit")) return json.toString()
+        val submitted = runCatching { JSONObject(deviceController.pressKey("ENTER")) }.getOrNull()
+        json.put("submitted", submitted?.optBoolean("ok") == true)
+        if (submitted?.optBoolean("ok") != true) {
+            // 文本已写入但提交失败：整体仍算成功，避免模型重复输入；由 submitted=false 提示单独补按回车或点按钮。
+            json.put("submit_error", submitted?.optString("code").orEmpty().ifBlank { "SUBMIT_FAILED" })
+        }
+        return json.toString()
     }
 
     private fun inputText(args: JSONObject): String {
@@ -1298,6 +1367,42 @@ internal class AgentLocalTools(
             .put("message", message)
             .toString()
 
+    /** 后台虚拟屏：单一工具 + action 枚举，避免给小模型堆多个并列 schema。 */
+    private fun virtualDisplayTool(args: JSONObject): String {
+        val action = args.optString("action").trim().lowercase()
+        val result = when (action) {
+            "start" -> virtualDisplay.start(
+                width = args.optInt("width", 720),
+                height = args.optInt("height", 1280),
+                dpi = args.optInt("dpi", 320),
+            )
+            "launch" -> virtualDisplay.launch(
+                packageName = args.optString("package"),
+                component = args.optString("component"),
+            )
+            "observe" -> virtualDisplay.observe()
+            "tap" -> virtualDisplay.tap(args.optInt("x", 0), args.optInt("y", 0))
+            "swipe" -> virtualDisplay.swipe(
+                fromX = args.optInt("x1", 0),
+                fromY = args.optInt("y1", 0),
+                toX = args.optInt("x2", 0),
+                toY = args.optInt("y2", 0),
+                durationMs = args.optInt("duration_ms", 300),
+            )
+            "text" -> virtualDisplay.text(args.optString("text"))
+            "key" -> virtualDisplay.key(args.optString("key"))
+            "stop" -> virtualDisplay.stop()
+            else -> JSONObject()
+                .put("ok", false)
+                .put("code", "INVALID_ARGUMENT")
+                .put(
+                    "error",
+                    "action 仅支持 start/launch/observe/tap/swipe/text/key/stop",
+                )
+        }
+        return result.toString()
+    }
+
     private fun textResult(content: String): AgentModelClient.ToolResult =
         AgentModelClient.ToolResult(content)
 
@@ -1475,3 +1580,13 @@ internal class AgentLocalTools(
         val MEMORY_TOOL_NAMES = setOf("memory_get", "memory_write")
     }
 }
+
+/** 动作后观察只取 UI 树、不截图，节点上限取 30：足够确认界面是否变化，又不至于让每步结果膨胀。 */
+private val AFTER_ACTION_OPTIONS = AgentScreenObservationContract.Options(
+    includeScreenshot = false,
+    includeUiTree = true,
+    maxNodes = 30,
+)
+
+/** type_text 的 append 模式：超过该长度改走粘贴/选区路径，逐字键入在这类文本上既慢又容易丢字。 */
+private const val TYPE_TEXT_INCREMENTAL_CHARS = 200

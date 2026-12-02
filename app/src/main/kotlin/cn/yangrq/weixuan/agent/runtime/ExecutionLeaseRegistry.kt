@@ -16,6 +16,9 @@ internal class ExecutionLeaseRegistry {
     @Synchronized fun release(id: String) { leases.remove(id) }
     @Synchronized fun count(): Int = leases.size
 
+    /** 是否有正在执行的租约（推理/Agent 任务期间不允许被低功耗逻辑卸载）。 */
+    @Synchronized fun hasActive(): Boolean = leases.isNotEmpty()
+
     @Synchronized fun attachOwner(owner: Long) {
         activeOwner = owner
         leases.replaceAll { _, lease -> if (lease.owner == null) lease.copy(owner = owner) else lease }

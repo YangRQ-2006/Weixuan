@@ -58,19 +58,23 @@ object LocalMemoryModel {
     const val MIN_CTX = 4096
 
     /**
-     * 默认上下文窗口上限（速度优先，2026-09-30 从 8192 回调）。
+     * 默认上下文窗口上限（2026-12-02 从 6144 回调到 8192）。
      *
-     * 依据本机实测：同一 prompt（3674 tokens）在 ctx=8192 下 decode = 8.32 tok/s
-     * （120.16 ms/token），而历史记录里 ctx≈3.1k 时有 11.2 tok/s —— KV 每 token 的读取量
-     * 随窗口线性增长（f16 @8192 约 1152MB/token，@6144 约 864MB，@4096 约 576MB），
-     * 在权重带宽已经吃紧的 HTP 路径上，这笔流量会直接反映到 tok/s。
-     * Agent prompt 实测 3.2k~6k，6144 仍留 2k+ 输出余量；需要长会话可调大（实际窗口由
-     * 可用内存决定，阶梯为 8192/6144/4096，不会超过本上限）。
+     * 重要区分：**窗口容量**与**每步实际上下文**是两笔账。
+     * - 容量只决定"最多能放多少"，同 prompt 下 6144→12288 的 decode 损失约 10% 量级；
+     * - 真正拖慢 decode 的是**真实 token 数**：本机实测 1.5k 上下文约 14.5 tok/s，
+     *   6.1k 时只有 4.2 tok/s。因此默认窗口给 8K 留出"偶尔长一点"的余量，但请求侧
+     *   必须继续把每步输入压在 2.5k~3.5k（见 OpenAiChatCompletionsProvider 的历史预算上限）。
+     *
+     * 12K 只在"长任务模式"（Prefs.AGENT_LONG_CONTEXT）下启用，按需切换、不常驻。
      */
-    const val DEFAULT_CTX_CAP = 6144
+    const val DEFAULT_CTX_CAP = 8192
+
+    /** 长任务模式的窗口上限（默认不启用；多花约 864MB KV，换更长的历史保留）。 */
+    const val LONG_CTX_CAP = 12288
 
     /** 候选窗口，从大到小挑第一个装得下的。 */
-    private val LADDER = intArrayOf(8192, 6144, MIN_CTX)
+    private val LADDER = intArrayOf(LONG_CTX_CAP, DEFAULT_CTX_CAP, 6144, MIN_CTX)
 
     /** q8_0：每 32 元素 34 字节。 */
     private const val Q8_0_BYTES_PER_ELEM = 34.0 / 32.0
@@ -147,7 +151,7 @@ object LocalMemoryModel {
         residentMb: Int,
         fp: Footprint,
         availMb: Int,
-        maxCtx: Int = 8192,
+        maxCtx: Int = DEFAULT_CTX_CAP,
     ): Plan? {
         val cap = maxCtx.coerceAtLeast(MIN_CTX)
         // 第一轮一律 f16（速度优先）；只有 f16 全试不通才降 q8_0

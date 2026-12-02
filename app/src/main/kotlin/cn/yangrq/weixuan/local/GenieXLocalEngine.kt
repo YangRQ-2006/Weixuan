@@ -10,6 +10,7 @@ import com.geniex.sdk.bean.LlmCreateInput
 import com.geniex.sdk.bean.LlmStreamResult
 import com.geniex.sdk.bean.ModelPullInput
 import com.geniex.sdk.bean.ModelType
+import cn.yangrq.weixuan.config.Prefs
 import cn.yangrq.weixuan.local.LocalChatConversion.estimateModelMb
 import cn.yangrq.weixuan.local.LocalChatConversion.toGenieXMessages
 import cn.yangrq.weixuan.local.LocalChatConversion.toLocalUsage
@@ -199,11 +200,18 @@ object GenieXLocalEngine : LocalChatEngine {
             }
             _state.value = _state.value.copy(status = LocalEngineStatus.LOADING, message = "自建 runtime 启动中…")
             return withContext(Dispatchers.IO) {
+                // 日常 8K；只有用户在设置里显式开了「长任务上下文」才申请 12K。
+                // 实际窗口仍由 LocalMemoryModel.plan 按可用内存从阶梯里挑，不会强行占满。
+                val ctxCap = if (Prefs.isEnabled(Prefs.Keys.AGENT_LONG_CONTEXT)) {
+                    LocalMemoryModel.LONG_CTX_CAP
+                } else {
+                    LocalMemoryModel.DEFAULT_CTX_CAP
+                }
                 val ok = LlamaServerProcess.start(
                     context,
                     modelPath,
                     LocalSettings.DEFAULT_PORT,
-                    LocalMemoryModel.DEFAULT_CTX_CAP,
+                    ctxCap,
                 )
                 if (ok) {
                     loadedKey = modelPath

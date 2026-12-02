@@ -87,7 +87,12 @@ internal class RootShellDeviceController(
         val focused: Boolean,
         val editable: Boolean,
         val password: Boolean,
-        val enabled: Boolean
+        val enabled: Boolean,
+        /** 开关、勾选框等的状态；null 表示节点不可勾选。 */
+        val checked: Boolean? = null,
+        val selected: Boolean = false,
+        /** 输入框提示语：内容为空时才有意义，用于识别"这是哪个输入框"。 */
+        val hint: String = "",
     ) {
         val centerX: Int get() = bounds.centerX()
         val centerY: Int get() = bounds.centerY()
@@ -867,7 +872,10 @@ internal class RootShellDeviceController(
                             focused = focused,
                             editable = parser.attr("class").contains("EditText", ignoreCase = true),
                             password = parser.attr("password").toBoolean(),
-                            enabled = enabled
+                            enabled = enabled,
+                            checked = parser.attr("checked").toBoolean()
+                                .takeIf { parser.attr("checkable").toBoolean() },
+                            selected = parser.attr("selected").toBoolean(),
                         )
                     }
                 }
@@ -1122,6 +1130,11 @@ internal class RootShellDeviceController(
             .put("editable", editable)
             .put("password", password)
             .put("enabled", enabled)
+            .apply {
+                checked?.let { put("checked", it) }
+                if (selected) put("selected", true)
+                if (hint.isNotBlank()) put("hint", hint)
+            }
 
     private fun XmlPullParser.attr(name: String): String =
         getAttributeValue(null, name).orEmpty()
@@ -1307,7 +1320,10 @@ internal class RootShellDeviceController(
             focused = focused,
             editable = editable,
             password = password,
-            enabled = enabled
+            enabled = enabled,
+            checked = checked,
+            selected = selected,
+            hint = hint,
         )
 
     private data class ShellTextResult(val exitCode: Int, val output: String)

@@ -163,6 +163,15 @@ internal class AgentExecutionService : Service() {
         val isServerKeepAliveActive: Boolean
             get() = serverKeepAlive && instance != null
 
+        /**
+         * 是否有进行中的推理/Agent 租约。
+         *
+         * 低功耗逻辑（退后台、熄屏卸载引擎）必须先查这里：否则会在任务跑到一半时把
+         * llama-server 抽走，表现为流式输出中断。
+         */
+        val hasActiveWork: Boolean
+            get() = leases.hasActive()
+
         private val leases = ExecutionLeaseRegistry()
         private val ownerSequence = AtomicLong()
         private val mainHandler = Handler(Looper.getMainLooper())

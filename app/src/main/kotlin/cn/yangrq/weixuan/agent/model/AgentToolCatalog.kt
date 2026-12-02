@@ -28,6 +28,8 @@ internal object AgentToolCatalog {
                 sensitiveReadTools = deviceSensitiveReadTools,
                 sensitiveActionTools = deviceSensitiveActionTools,
             )
+            // 后台虚拟屏是 Root 独占能力，由 capabilities.project 在无 Root 时自动隐藏。
+            AgentVirtualDisplayToolCatalog.appendTo(tools)
             if (browserTools) AgentBrowserToolCatalog.appendTo(tools)
             AgentSkillToolCatalog.appendTo(
                 tools,

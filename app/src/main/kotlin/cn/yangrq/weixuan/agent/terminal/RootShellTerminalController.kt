@@ -793,16 +793,20 @@ internal class RootShellTerminalController(
             "Agent terminal action=read_file outcome=succeeded offsetBytes=$offset " +
                 "maxBytes=$limit bytesRead=${result.output.size} exitCode=${result.exitCode}"
         )
-        val text = result.output.decodeToString()
-        val truncated = result.output.size >= limit
+        // 2026-12-02 移植上游 6d980679f：游标按「真正输出给模型的文本字节数」推进，
+        // 段尾切在半个中文字符上时不会重复读同一段，也不会跳过被字符数截断掉的部分。
+        val (text, consumedBytes) = Utf8Chunks.decode(result.output)
+        val nextOffset = offset + consumedBytes
+        val truncated = consumedBytes < result.output.size || result.output.size >= limit
         return JSONObject()
             .put("ok", true)
             .put("tool", "read_file")
             .put("path", safePath)
             .put("offset_bytes", offset)
+            .put("next_offset_bytes", nextOffset)
             .put("bytes_read", result.output.size)
             .put("truncated", truncated)
-            .put("content", text.truncateForJson())
+            .put("content", text)
             .toString()
     }
 

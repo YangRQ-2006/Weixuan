@@ -94,7 +94,7 @@ internal fun toolDisplayNameResource(name: String): Int? = when (name) {
     "swipe" -> R.string.tool_swipe
     "scroll" -> R.string.tool_scroll
     "scroll_element" -> R.string.tool_scroll_element
-    "input_text" -> R.string.tool_input_text
+    "type_text", "input_text" -> R.string.tool_input_text
     "replace_text" -> R.string.tool_replace_text
     "clear_text" -> R.string.tool_clear_text
     "set_clipboard" -> R.string.tool_set_clipboard
@@ -106,6 +106,7 @@ internal fun toolDisplayNameResource(name: String): Int? = when (name) {
     "wait_for_package" -> R.string.tool_wait_for_package
     "get_current_context" -> R.string.tool_current_context
     "open_system_panel" -> R.string.tool_open_system_panel
+    "virtual_display" -> R.string.tool_virtual_display
     "search_apps" -> R.string.tool_search_apps
     "launch_app" -> R.string.tool_launch_app
     "open_uri" -> R.string.tool_open_uri
