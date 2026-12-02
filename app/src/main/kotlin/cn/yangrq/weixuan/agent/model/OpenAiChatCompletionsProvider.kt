@@ -42,6 +42,25 @@ private const val MAX_OUTPUT_TOKENS = 2048
  */
 private const val LOCAL_TOOL_OUTPUT_TOKENS = 384
 
+/** 本地工具描述截断预算（2026-12-02 复核后放宽：100/60 会切掉用法说明的关键从句）。 */
+private const val FUNCTION_DESC_MAX = 200
+private const val PARAM_DESC_MAX = 120
+
+/**
+ * 这些工具的 description 就是操作手册本体，截断会直接改变调用方式，保留全文。
+ * 判定用工具名，不做前缀匹配（`skill*` 单独在 [compactLocalToolSchemas] 里放行）。
+ */
+private val FULL_DESCRIPTION_TOOLS = setOf(
+    AgentToolDiscovery.TOOL_NAME,
+    "terminal",
+    "run_command",
+    "observe_screen",
+    "read_image",
+    "browser_use",
+    "memory_write",
+    "memory_get",
+)
+
 /**
  * 历史 token 硬上限（2026-12-02）。
  *
@@ -498,7 +517,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         val est = effectiveTools.toString().length / 3
         val budget = toolTokenBudget(messages, config)
         if (est <= budget) {
-            Log.i(TAG, "工具集完整下发：${effectiveTools.length()} 个，估算 $est token（本次预算 $budget）")
+            // 纯 JVM 单测里 android.util.Log 未 mock，日志失败不应影响请求构造。
+            runCatching { Log.i(TAG, "工具集完整下发：${effectiveTools.length()} 个，估算 $est token（本次预算 $budget）") }
             return effectiveTools
         }
 
@@ -553,7 +573,15 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
 
     /**
      * 本地模型的工具 schema 瘦身：只截 description，保留 name / type / required / enum / default。
-     * 4B 选工具主要看工具名与参数名，长描述对准确率帮助有限，却会在每轮固定占 token。
+     *
+     * 2026-12-02 复核修正：最初一刀切到 100/60 字符，结构虽然完整，但**用法说明被截断**——
+     * `terminal`（872 字符）只剩首句，丢掉了 environment/action/async/daemon 语义；
+     * `observe_screen`（294 字符）丢掉了"何时补截图"；`find_tools` 恰好把触发条件
+     * "当前工具列表里找不到时才调用"切掉，等于把发现通道的说明书撕了。
+     * 4B 选工具靠的不只是名字，**怎么调、什么时候调**同样在描述里，因此改为：
+     *  - 句子边界截断（不切半句、不留断头规则）；
+     *  - 关键工具保留完整描述（发现入口 / 终端 / 读屏 / 记忆 / Skill）；
+     *  - 参数描述放宽到 120 字符（`coordinate_space` 这类默认值语义不能被切掉）。
      */
     private fun compactLocalToolSchemas(tools: JSONArray): JSONArray {
         val out = JSONArray()
@@ -561,14 +589,16 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             val tool = tools.optJSONObject(i) ?: continue
             val copy = JSONObject(tool.toString())
             copy.optJSONObject("function")?.let { fn ->
-                trimDescription(fn, 100)
+                val name = fn.optString("name").orEmpty()
+                val fullDescription = name in FULL_DESCRIPTION_TOOLS || name.startsWith("skill")
+                trimDescription(fn, if (fullDescription) Int.MAX_VALUE else FUNCTION_DESC_MAX)
                 fn.optJSONObject("parameters")?.let { params ->
-                    trimDescription(params, 60)
+                    trimDescription(params, PARAM_DESC_MAX)
                     params.optJSONObject("properties")?.let { props ->
                         val keys = props.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            props.optJSONObject(key)?.let { trimDescription(it, 60) }
+                            props.optJSONObject(key)?.let { trimDescription(it, PARAM_DESC_MAX) }
                         }
                     }
                 }
@@ -578,15 +608,29 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         return out
     }
 
+    /**
+     * 截断描述，但**只在句子边界处**落刀：宁可少省几个字，也不要留下"若观察已过期，先"
+     * 这种半句指令——小模型会把断句当成完整规则执行。
+     */
     private fun trimDescription(node: JSONObject, max: Int) {
         val description = node.optString("description")
-        if (description.length > max) node.put("description", description.take(max))
+        if (description.length > max) {
+            node.put("description", truncateAtSentence(description, max))
+        }
         node.optJSONObject("items")?.let { trimDescription(it, max) }
         node.optJSONArray("anyOf")?.let { array ->
             for (i in 0 until array.length()) {
                 array.optJSONObject(i)?.let { trimDescription(it, max) }
             }
         }
+    }
+
+    private fun truncateAtSentence(text: String, max: Int): String {
+        if (text.length <= max) return text
+        val head = text.take(max)
+        val boundary = head.indexOfLast { it == '。' || it == '！' || it == '？' || it == '\n' || it == ';' }
+        // 边界太靠前（<60% 预算）说明这一句本身超长，退回硬截并加省略号，避免描述退化成一句碎片。
+        return if (boundary >= max * 0.6) head.take(boundary + 1) else head.trimEnd() + "…"
     }
 
     /**

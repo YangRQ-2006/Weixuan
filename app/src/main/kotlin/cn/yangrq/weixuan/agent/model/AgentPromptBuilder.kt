@@ -231,21 +231,39 @@ internal object AgentPromptBuilder {
                 "【执行规则】\n" +
                     "1. 能直接做就立刻做：一次只调用一个最合适的工具，不先输出计划、解释或中间进度。\n" +
                     "2. 时间、时区、位置先 get_current_context；打开应用用 launch_app；包名不确定先 search_apps。\n" +
-                    "3. 操作界面前先 observe_screen；点击/长按/滑动优先用带 observation_id 的 tap_element/long_press_element/swipe。\n" +
+                    "3. 操作界面前先 observe_screen；点击/长按/滑动优先用带 observation_id 的 tap_element/long_press_element/swipe。" +
+                    "界面以画布、地图、图片、二维码为主或依赖颜色、空间布局时，再传 include_screenshot=true 且保持 include_ui_tree=true，" +
+                    "新截图不与旧节点混用；读取当前手机屏幕不要用浏览器。\n" +
                     "4. 成功动作的 after 已包含新界面：能继续就直接用其中的 observation_id，不要重复 observe_screen。\n" +
-                    "5. after 的 screen_changed=false 表示动作可能无效：换目标或换方式，不要原样重放。\n" +
-                    "6. 输入文本用 type_text：默认 replace，追加用 append，需要提交传 submit=true；不要先写剪贴板。\n" +
+                    "5. after 的 screen_changed=false、工具返回 ACTION_OUTCOME_UNKNOWN/DIRECTION_MISMATCH 或节点过期时，" +
+                    "先重新观察再换方式，禁止原样重放。\n" +
+                    "6. 输入文本用 type_text：默认 replace，追加用 append，需要提交传 submit=true；" +
+                    "返回 submitted=false 表示已写入未提交，改点发送按钮，不要重复输入；不要先写剪贴板。\n" +
                     "7. 只有 after 不足、节点过期、需要截图或结果不确定时才重新观察；不要例行 wait。\n" +
                     "8. 工具报告 ACCESSIBILITY_UNAVAILABLE 等错误时，说明动作未执行，不要改用坐标或 Shell 重放。\n" +
-                    "9. 删除、支付、发送等不可逆操作先一句话确认；普通打开、点击、输入直接执行。\n" +
-                    "10. 完成后用一两句话说明真实结果；失败或未确认要直说，不编造。"
+                    "9. 删除、支付等不可逆操作先一句话确认；用户已明确要求发送消息时直接发送，不追加二次确认；" +
+                    "普通打开、点击、输入直接执行。\n" +
+                    "10. 完成后用一两句话说明真实结果；失败或未确认要直说，不编造。\n" +
+                    "11. 当前工具列表里没有能完成目标的工具时，使用工具目录工具（如 find_tools）检索，不要臆造工具名。"
             )
         )
+        if (config.browserTools) {
+            messages.put(
+                systemMessage(
+                    "【浏览器】网页操作使用 browser_use，一次只做一个 action：先 navigate，再 get_readable 取正文或 find_elements 找元素；" +
+                        "open_uri 只用于把链接交给外部应用，不用它读网页。"
+                )
+            )
+        }
         if (config.terminalTools) {
             messages.put(
                 systemMessage(
-                    "【终端】执行命令/读写文件/查包名用 terminal：Android 用 environment=android，Linux 用 environment=linux。" +
-                        "连续命令先 action=open 拿 session_id 再 exec；长命令用 async。不要查找、结束或重启 llama-server/weixuan 进程。"
+                    "【终端】执行命令/读写文件/查包名用 terminal：Android 用 environment=android，" +
+                        "Linux 工具环境用 environment=linux，共享目录在 /workspace/mounts/。" +
+                        "连续命令先 action=open 拿 session_id 再 exec；长命令用 async=true 后 read_async_result 轮询；" +
+                        "常驻服务用 daemon_start/daemon_list/daemon_logs/daemon_stop，不要用 nohup 或 &。" +
+                        "查看图片用 read_image，同一轮最多一次。" +
+                        "不要查找、结束或重启 llama-server/weixuan 进程。"
                 )
             )
         }

@@ -495,6 +495,108 @@ class OpenAiChatCompletionsProviderTest {
         assertTrue(sent.all { it.count { part -> part == '/' } == 1 && it.contains("/no_think") })
     }
 
+    @Test
+    fun localToolNameRequiredEnumSurviveCompaction() {
+        // 回归：压缩只允许动 description，name / required / enum / default 必须原样保留；
+        // 关键工具的用法说明（terminal / 读屏）不能按字符数硬切。
+        fun functionTool(
+            name: String,
+            description: String,
+            properties: JSONObject,
+            required: JSONArray,
+        ): JSONObject = JSONObject()
+            .put("type", "function")
+            .put(
+                "function",
+                JSONObject()
+                    .put("name", name)
+                    .put("description", description)
+                    .put("parameters", JSONObject()
+                        .put("type", "object")
+                        .put("properties", properties)
+                        .put("required", required)),
+            )
+
+        val terminalDescription =
+            "管理终端会话。environment=android 执行 Android 系统命令；environment=linux 在 Linux 工具环境执行。" +
+                "action=open 建立会话并返回 session_id，action=exec 在会话中执行。长命令用 async=true。" +
+                "常驻服务用 daemon_start/daemon_list/daemon_logs/daemon_stop，不要用 nohup 或 &。"
+        val tapDescription =
+            "点击指定观察快照中的 UI 节点。index 与 observation_id 必须来自同一次最近的 observe_screen；" +
+                "若观察已过期，先重新观察，不要复用旧节点；执行前会确认无障碍服务已连接。" +
+                "节点文本被截断但语义仍有效时优先提高 max_nodes，不要为了看全文改用坐标点击。" +
+                "需要长按或滑动时分别改用 long_press_element 与 swipe，同样必须带上同一次观察的 observation_id。" +
+                "动作结果会附带 after 新界面，screen_changed=false 表示可能未生效，应换目标而不是原样重放。" +
+                "补充说明：点击不可逆控件（删除、支付、发送）前先用一句话确认用户意图。"
+        val tools = JSONArray()
+            .put(
+                functionTool(
+                    name = "terminal",
+                    description = terminalDescription,
+                    properties = JSONObject().put(
+                        "action",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("enum", JSONArray().put("open").put("exec"))
+                            .put("description", "open 建立会话，exec 在会话中执行。"),
+                    ),
+                    required = JSONArray().put("action"),
+                ),
+            )
+            .put(
+                functionTool(
+                    name = "tap_element",
+                    description = tapDescription,
+                    properties = JSONObject().put(
+                        "coordinate_space",
+                        AgentToolSchema.coordinateSpace(),
+                    ),
+                    required = JSONArray().put("index"),
+                ),
+            )
+
+        var captured: JSONObject? = null
+        withSseServer(
+            body = sseChunk(JSONObject().put("content", "ok"), finishReason = "stop") + "data: [DONE]\n\n",
+            onRequest = { captured = JSONObject(it) },
+        ) { baseUrl ->
+            OpenAiChatCompletionsProvider.complete(
+                providerRequest(baseUrl).copy(tools = tools),
+                AgentRunController(),
+            )
+        }
+
+        val sent = captured!!.getJSONArray("tools")
+        fun strings(array: JSONArray): List<String> = (0 until array.length()).map { array.getString(it) }
+        assertEquals(listOf("terminal", "tap_element"), (0 until sent.length()).map {
+            sent.getJSONObject(it).getJSONObject("function").getString("name")
+        })
+        val terminal = sent.getJSONObject(0).getJSONObject("function")
+        // 关键工具保留整段用法说明
+        assertEquals(terminalDescription, terminal.getString("description"))
+        val terminalParams = terminal.getJSONObject("parameters")
+        assertEquals(listOf("action"), strings(terminalParams.getJSONArray("required")))
+        assertEquals(
+            listOf("open", "exec"),
+            strings(terminalParams.getJSONObject("properties").getJSONObject("action").getJSONArray("enum")),
+        )
+        assertEquals(
+            "open 建立会话，exec 在会话中执行。",
+            terminalParams.getJSONObject("properties").getJSONObject("action").getString("description"),
+        )
+
+        val tap = sent.getJSONObject(1).getJSONObject("function")
+        val tapText = tap.getString("description")
+        assertTrue("非关键工具应被压缩：${tapText.length}", tapText.length <= 200)
+        assertTrue("截断必须落在句子边界", tapText.endsWith("。"))
+        assertTrue(tapText.startsWith("点击指定观察快照中的 UI 节点。"))
+        assertTrue(tapDescription.startsWith(tapText))
+        val coordinate = tap.getJSONObject("parameters").getJSONObject("properties")
+            .getJSONObject("coordinate_space")
+        assertEquals("screenshot", coordinate.getString("default"))
+        assertEquals(listOf("screenshot", "screen"), strings(coordinate.getJSONArray("enum")))
+    }
+
     private fun providerRequest(
         baseUrl: String,
         configTransform: (AgentModelClient.ModelConfig) -> AgentModelClient.ModelConfig = { it }
