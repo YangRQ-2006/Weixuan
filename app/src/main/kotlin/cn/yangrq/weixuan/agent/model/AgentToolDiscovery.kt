@@ -173,6 +173,13 @@ internal object AgentToolDiscovery {
     /** 发现结果。 */
     data class Discovery(val names: Set<String>, val content: String)
 
+    private data class Doc(
+        val name: String,
+        val desc: String,
+        val haystack: String,
+        val tokens: Set<String>,
+    )
+
     /**
      * 在**完整工具集**里检索。命中工具的名字会被登记（由调用方并入 discoveredTools），
      * 文本结果直接作为 `find_tools` 的工具结果回给模型。
@@ -185,8 +192,6 @@ internal object AgentToolDiscovery {
         val tokens = tokenize(rawQuery)
         // 先把所有工具展开成检索文档，算一遍 IDF：越少见的词权重越高，
         // 避免 "open / get / tool" 这类高频词把真正相关的工具挤掉。
-        data class Doc(val name: String, val desc: String, val haystack: String, val tokens: Set<String>)
-
         val docs = ArrayList<Doc>(all.length())
         for (i in 0 until all.length()) {
             val fn = all.optJSONObject(i)?.optJSONObject("function") ?: continue
