@@ -135,8 +135,10 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_25
-        targetCompatibility = JavaVersion.VERSION_25
+        // 与上面的 JDK 21 toolchain 对齐：此前残留 25 会让 Kotlin 产出 class 69，
+        // 纯 JVM 单测的 ASM/Robolectric 无法读取（ClassReader 直接抛 IllegalArgumentException）。
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
 
     buildFeatures {

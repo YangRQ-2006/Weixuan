@@ -669,7 +669,7 @@ internal class AgentLocalTools(
         if (query.isBlank()) {
             return errorResult("INVALID_ARGUMENT", "query 不能为空")
         }
-        val includeSystem = args.optBoolean("include_system", false)
+        val includeSystem = args.optBoolean("include_system", true)
         val limit = args.optInt("limit", 10).coerceIn(1, 20)
         val apps = findAppsByName(query, includeSystem).take(limit)
         return JSONObject()
@@ -690,7 +690,7 @@ internal class AgentLocalTools(
             if (appName == null) {
                 return errorResult("INVALID_ARGUMENT", "package_name 和 app_name 至少提供一个")
             }
-            val matches = findAppsByName(appName, includeSystem = false)
+            val matches = findAppsByName(appName, includeSystem = true)
             val exactMatches = matches.filter { it.appName.equals(appName, ignoreCase = true) }
             when {
                 exactMatches.size == 1 -> exactMatches.single()

@@ -338,10 +338,13 @@ object LlamaServerProcess {
             // 用上下文里已出现过的 token 片段做候选，交给目标模型批量验证。
             // 对工具 JSON / 代码这类重复度高的输出收益最大（实测区间 1.2–1.7×），
             // 开放式写作基本无效；因此只做成开关，是否默认启用由真机 A/B 决定。
-            Log.i(TAG, "n-gram 投机解码：arch=${footprint.arch}，draft-max=$specNgramDraftMax")
+            Log.i(TAG, "n-gram 投机解码：arch=${footprint.arch}，n-max=$specNgramDraftMax")
             listOf(
                 "--spec-type", "ngram-simple",
-                "--draft-max", specNgramDraftMax.toString(),
+                // 2026-12-02 真机实测修正：`--draft-max` 已废弃（服务端报 "the argument has been
+                // removed"）；`--spec-ngram-mod-n-max` 只对 ngram-mod 生效。设备上 -h 的输出是
+                // `--spec-draft-n-max N  number of tokens to draft (default: 3)`，ngram-simple 用它。
+                "--spec-draft-n-max", specNgramDraftMax.toString(),
             )
         } else {
             emptyList()

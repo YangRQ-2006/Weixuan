@@ -269,11 +269,21 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         if (!disable) return messages
         if (!isLocal) return messages
         if (messages.length() == 0) return messages
-        // Qwen3 官方软开关须落在"最后一条 user 消息"末尾（放 system 中不生效）
+        // Qwen3 官方软开关须落在"最后一条 user 消息"末尾（放 system 中不生效）。
+        // 只替换最后一条 user 的副本，不原地改调用方持有的历史数组 —— AgentLoop 会跨轮复用
+        // 同一份 messages，原地追加会让 `/no_think` 每轮重复累积。
         for (i in messages.length() - 1 downTo 0) {
             val m = messages.optJSONObject(i) ?: continue
             if (m.optString("role") == "user") {
-                m.put("content", m.optString("content") + " /no_think")
+                val content = m.optString("content")
+                if (!content.contains("/no_think")) {
+                    val copy = JSONObject(m.toString())
+                        .put("content", content + " /no_think")
+                    val out = JSONArray()
+                    for (j in 0 until messages.length()) out.put(messages.get(j))
+                    out.put(i, copy)
+                    return out
+                }
                 return messages
             }
         }
@@ -323,7 +333,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         // enable_thinking=false。有些模板只读 reasoning_effort、不读模板变量，两条一起发能覆盖
         // 两种情况；思考开启时不发（避免覆盖用户/厂商的高 effort 设置）。
         if (!thinking) request.put("reasoning_effort", "none")
-        Log.i(TAG, "本地思考开关：enable_thinking=$thinking（hasTools=$hasTools）")
+        // 纯 JVM 单测里 android.util.Log 未 mock，日志失败不应影响请求构造。
+        runCatching { Log.i(TAG, "本地思考开关：enable_thinking=$thinking（hasTools=$hasTools）") }
     }
 
     /**
@@ -334,7 +345,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
      * 任一开关关闭都能真正停掉思考；两处都开才思考。
      */
     private fun localThinkingAllowed(): Boolean =
-        LocalSettings.thinkingEnabled && Prefs.isEnabled(Prefs.Keys.AGENT_THINKING_ENABLED)
+        runCatching { LocalSettings.thinkingEnabled }.getOrDefault(false) &&
+            Prefs.isEnabled(Prefs.Keys.AGENT_THINKING_ENABLED)
 
     /**
      * 历史裁剪（本地小窗口优化）：只保留最近 maxCount 条消息，并保证 tool 消息与其
@@ -365,8 +377,14 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
      * 工具再拿 `ctx − 历史估算 − 输出预留 − 安全余量`（见 [toolTokenBudget]）。
      * 两者之和恒 ≤ ctx，不会再出现"历史一长就爆"。
      */
-    private fun trimHistory(messages: JSONArray): JSONArray {
+    private fun trimHistory(
+        messages: JSONArray,
+        config: AgentModelClient.ModelConfig,
+    ): JSONArray {
         if (messages.length() == 0) return messages
+        // 只看本地循环地址：云端模型窗口通常 128K，套用本地 1800 token 的历史上限
+        // 会把多轮上下文和工具轨迹砍掉，属于对云端能力的误伤。
+        if (!ProviderUrls.isLoopbackUrl(config.baseUrl)) return messages
         val budget = localHistoryBudget()
         val estimated = estimateHistoryTokens(messages)
         // 关键：只在**真的超预算**时才裁，且一次裁到 60%，形成"台阶式"压缩。
@@ -419,6 +437,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
      * 但"选了这 28 个之后准确率是多少"必须用 `agent_eval.py` 重新测，不能凭感觉认为它更好。
      */
     private val preferredToolNames = linkedSetOf(
+        // 工具发现入口必须常驻：预算极紧时它是唯一的“救命通道”，不能被裁掉。
+        AgentToolDiscovery.TOOL_NAME,
         // 观察 / 上下文
         "get_current_context", "observe_screen", "read_image", "recent_notifications",
         // 应用
@@ -432,7 +452,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         // 文件
         "read_file", "write_file", "list_directory",
         // 命令
-        "run_command",
+        "run_command", "terminal",
         // 系统面板与设置
         "open_system_panel", "get_setting",
         // 设备
@@ -465,14 +485,21 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         messages: JSONArray,
         config: AgentModelClient.ModelConfig,
     ): JSONArray {
-        if (tools.length() == 0) return tools
+        // 本地小模型：工具 schema 是首轮 prompt 的最大固定开销（实测 12 个约 2.8k token）。
+        // 只压缩 description，不动 name/type/required/enum —— 参数语义保留，选工具仍靠名字与短描述。
+        val effectiveTools = if (ProviderUrls.isLoopbackUrl(config.baseUrl)) {
+            compactLocalToolSchemas(tools)
+        } else {
+            tools
+        }
+        if (effectiveTools.length() == 0) return effectiveTools
         // 实测标定：57 工具 ≈ 6110 token、JSON 文本 ≈25200 字符 → 约 4.1 字符/token（以实测为准）。
         // 这里取 3（估偏大）保守处理：宁可少给，也不要估小了把上下文撑爆。
-        val est = tools.toString().length / 3
+        val est = effectiveTools.toString().length / 3
         val budget = toolTokenBudget(messages, config)
         if (est <= budget) {
-            Log.i(TAG, "工具集完整下发：${tools.length()} 个，估算 $est token（本次预算 $budget）")
-            return tools
+            Log.i(TAG, "工具集完整下发：${effectiveTools.length()} 个，估算 $est token（本次预算 $budget）")
+            return effectiveTools
         }
 
         // ① 先按优先级取精选工具。
@@ -481,9 +508,10 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         //    实测某次 59 个运行时工具里，我的 28 个精选只命中 18 个。
         val out = JSONArray()
         val byName = HashMap<String, JSONObject>()
-        for (i in 0 until tools.length()) {
-            val t = tools.optJSONObject(i) ?: continue
-            byName[t.optJSONObject("function")?.optString("name").orEmpty()] = t
+        for (i in 0 until effectiveTools.length()) {
+            val t = effectiveTools.optJSONObject(i) ?: continue
+            val n = t.optJSONObject("function")?.optString("name").orEmpty()
+            byName[n] = t
         }
         for (name in preferredToolNames) byName[name]?.let { out.put(it) }
 
@@ -495,8 +523,8 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             selected.add(out.optJSONObject(i)?.optJSONObject("function")?.optString("name").orEmpty())
         }
         var chars = out.toString().length
-        for (i in 0 until tools.length()) {
-            val t = tools.optJSONObject(i) ?: continue
+        for (i in 0 until effectiveTools.length()) {
+            val t = effectiveTools.optJSONObject(i) ?: continue
             val n = t.optJSONObject("function")?.optString("name").orEmpty()
             if (n in selected) continue
             val cost = t.toString().length + 1
@@ -508,7 +536,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         val estOut = out.toString().length / 3
         if (out.length() == 0) {
             Log.w(TAG, "精选名单全部不存在于当前可用工具集，回退为全量（可能超预算，请检查 capabilities）")
-            return tools
+            return effectiveTools
         }
         val sb = StringBuilder()
         for (i in 0 until out.length()) {
@@ -517,10 +545,48 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         }
         Log.w(
             TAG,
-            "工具集 ${tools.length()} 个估算 $est token 超本次预算 $budget，" +
+            "工具集 ${effectiveTools.length()} 个估算 $est token 超本次预算 $budget，" +
                 "按优先级填充为 ${out.length()} 个（估算 $estOut token）：$sb",
         )
         return out
+    }
+
+    /**
+     * 本地模型的工具 schema 瘦身：只截 description，保留 name / type / required / enum / default。
+     * 4B 选工具主要看工具名与参数名，长描述对准确率帮助有限，却会在每轮固定占 token。
+     */
+    private fun compactLocalToolSchemas(tools: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until tools.length()) {
+            val tool = tools.optJSONObject(i) ?: continue
+            val copy = JSONObject(tool.toString())
+            copy.optJSONObject("function")?.let { fn ->
+                trimDescription(fn, 100)
+                fn.optJSONObject("parameters")?.let { params ->
+                    trimDescription(params, 60)
+                    params.optJSONObject("properties")?.let { props ->
+                        val keys = props.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            props.optJSONObject(key)?.let { trimDescription(it, 60) }
+                        }
+                    }
+                }
+            }
+            out.put(copy)
+        }
+        return out
+    }
+
+    private fun trimDescription(node: JSONObject, max: Int) {
+        val description = node.optString("description")
+        if (description.length > max) node.put("description", description.take(max))
+        node.optJSONObject("items")?.let { trimDescription(it, max) }
+        node.optJSONArray("anyOf")?.let { array ->
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.let { trimDescription(it, max) }
+            }
+        }
     }
 
     /**
@@ -606,21 +672,31 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         )
         val hasTools = tools.length() > 0
         val isLocal = ProviderUrls.isLoopbackUrl(config.baseUrl)
-        // 本地 Agent 的一步只需要一个工具调用 JSON；给 320 是失控保护。
+        // 本地 Agent 的一步只需要一个工具调用 JSON；给 384 是失控保护。
         // 纯聊天/云端仍用 2048，避免误伤长回答。
         val maxOutput = if (hasTools && isLocal) LOCAL_TOOL_OUTPUT_TOKENS else MAX_OUTPUT_TOKENS
         val finalMessages = OpenAiRequestMessages.forChatCompletions(
-            applyLocalThinkingSwitch(trimHistory(messages), config, hasTools),
+            applyLocalThinkingSwitch(trimHistory(messages, config), config, hasTools),
         )
+        val finalTools = compactTools(tools, finalMessages, config)
+        if (isLocal) {
+            runCatching {
+                Log.i(
+                    TAG,
+                    "本地请求估算：messages≈${estimateHistoryTokens(finalMessages)} token，" +
+                        "tools=${finalTools.length()} 个/${finalTools.toString().length} 字符",
+                )
+            }
+        }
         return JSONObject()
             .put("model", config.model)
             .put("stream", true)
             // 单轮输出上限：decode 是持续满载，限制失控长生成（见 MAX_OUTPUT_TOKENS）
             .put("max_tokens", maxOutput)
-            // 让 llama.cpp 在流式结束时返回 usage（含 completion_tokens），供计算实际速率
-            .put("stream_options", JSONObject().put("include_usage", true))
+            // 让 llama.cpp 在流式结束时返回 usage（含 completion_tokens），供计算实际速率；
+            // OpenRouter 不接受该参数，放到下面的 .also 里按来源条件添加。
             .put("messages", finalMessages)
-            .put("tools", compactTools(tools, finalMessages, config))
+            .put("tools", finalTools)
             .put("tool_choice", "auto")
             .also { request ->
                 if (sourceType != ProviderSourceTypes.OPENROUTER) {
@@ -788,10 +864,12 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         val baseUsage = usage ?: AgentTokenUsage()
         // 思考开关是否生效的现场证据：关闭思考时仍出现 reasoning 段，说明模板变量没被采纳。
         if (reasoningContent.isNotEmpty()) {
-            Log.i(
-                TAG,
-                "响应含思考段 ${reasoningContent.length} 字；本地开关 thinkingEnabled=${LocalSettings.thinkingEnabled}",
-            )
+            runCatching {
+                Log.i(
+                    TAG,
+                    "响应含思考段 ${reasoningContent.length} 字；本地开关 thinkingEnabled=${LocalSettings.thinkingEnabled}",
+                )
+            }
         }
         val mergedUsage = baseUsage.copy(
             tokensPerSecond = usage?.tokensPerSecond ?: measuredSpeed,

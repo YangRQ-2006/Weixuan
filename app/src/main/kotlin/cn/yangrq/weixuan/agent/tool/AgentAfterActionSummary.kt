@@ -23,6 +23,8 @@ internal object AgentAfterActionSummary {
     private const val MAX_REMOVED_NODES = 8
     private const val MAX_ACTIONABLE_NODES = 30
     private const val LABEL_CHARS = 24
+    /** 单个变化节点的文本上限：长文章/聊天正文可能上千字，不能整段塞进每步请求。 */
+    private const val MAX_FIELD_CHARS = 120
 
     fun build(before: ElementObservation?, after: ElementObservation): JSONObject {
         val beforeNodes = before?.nodes.orEmpty()
@@ -122,8 +124,8 @@ internal object AgentAfterActionSummary {
     private fun UiNode.compactJson(): JSONObject = JSONObject()
         .put("index", index)
         .apply {
-            if (text.isNotBlank()) put("text", text)
-            if (desc.isNotBlank()) put("desc", desc)
+            if (text.isNotBlank()) put("text", text.take(MAX_FIELD_CHARS))
+            if (desc.isNotBlank()) put("desc", desc.take(MAX_FIELD_CHARS))
             put("class", className.substringAfterLast('.'))
             if (viewId.isNotBlank()) put("view_id", viewId.substringAfterLast('/'))
             put("center", JSONObject().put("x", centerX).put("y", centerY))
@@ -136,6 +138,6 @@ internal object AgentAfterActionSummary {
             if (!enabled) put("enabled", false)
             checked?.let { put("checked", it) }
             if (selected) put("selected", true)
-            if (hint.isNotBlank()) put("hint", hint)
+            if (hint.isNotBlank()) put("hint", hint.take(MAX_FIELD_CHARS))
         }
 }

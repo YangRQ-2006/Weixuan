@@ -55,6 +55,14 @@ internal object AgentPromptBuilder {
             )
             return plainMessages
         }
+        // ── 本地 Agent 精简系统提示（2026-12-02）──────────────────────────────
+        // 实测 4B + 12 工具的首轮 prompt 仍有 3876 token：工具 schema 约 1.6k，
+        // 其余几乎都来自上面这一大段系统提示。窗口容量不是瓶颈，prompt 才是。
+        // 本地模型只保留可执行规则（工具优先、观察/after、输入、终端、结果确认），
+        // 把"解释为什么、分来源取样、格式规范"等长段删掉，目标是把系统侧压到 ~500 token。
+        if (roleplayContext == null && ProviderUrls.isLoopbackUrl(config.baseUrl)) {
+            return buildLocalAgentMessages(config, skillContext, memoryContext, rootAvailable)
+        }
         // ── 生命自感知（2026-10-10，借鉴 OkHuman「生命」块）────────────
         // 约 60 token/轮（≈0.1s prefill），防 agent 用终端工具杀掉自己的
         // llama-server 引擎（它有这个能力）。PID/端口动态（引擎重启会换），
@@ -194,6 +202,60 @@ internal object AgentPromptBuilder {
         }
         roleplayContext?.personaMessage()?.let(messages::put)
         buildMemorySystemMessage(memoryContext, writable = roleplayContext == null)?.let(messages::put)
+        buildSkillSystemMessage(skillContext)?.let(messages::put)
+        return messages
+    }
+
+    /**
+     * 本地小模型专用提示：短、可执行、只讲规则。
+     *
+     * 不写"你不该怎样"的长篇解释，也不写来源枚举/格式规范；这些对 4B 的边际收益很低，
+     * 却会每轮固定吃掉 1k+ token 的 prefill。完整版仍用于云端/角色会话。
+     */
+    private fun buildLocalAgentMessages(
+        config: AgentModelClient.ModelConfig,
+        skillContext: SkillContext,
+        memoryContext: AgentMemoryContext,
+        rootAvailable: Boolean,
+    ): JSONArray {
+        val messages = JSONArray()
+        messages.put(
+            systemMessage(
+                "你是微玄（WeiXuan），运行在 Android 手机内，可以用工具读取和操作这台手机。" +
+                    "当前模型：${JSONObject.quote(config.model)}；被问到时按此回答，不推断部署版本。" +
+                    "工具已经开放。用户要求操作手机时，直接调用工具，不要说\"没有工具\"或让用户手动完成。"
+            )
+        )
+        messages.put(
+            systemMessage(
+                "【执行规则】\n" +
+                    "1. 能直接做就立刻做：一次只调用一个最合适的工具，不先输出计划、解释或中间进度。\n" +
+                    "2. 时间、时区、位置先 get_current_context；打开应用用 launch_app；包名不确定先 search_apps。\n" +
+                    "3. 操作界面前先 observe_screen；点击/长按/滑动优先用带 observation_id 的 tap_element/long_press_element/swipe。\n" +
+                    "4. 成功动作的 after 已包含新界面：能继续就直接用其中的 observation_id，不要重复 observe_screen。\n" +
+                    "5. after 的 screen_changed=false 表示动作可能无效：换目标或换方式，不要原样重放。\n" +
+                    "6. 输入文本用 type_text：默认 replace，追加用 append，需要提交传 submit=true；不要先写剪贴板。\n" +
+                    "7. 只有 after 不足、节点过期、需要截图或结果不确定时才重新观察；不要例行 wait。\n" +
+                    "8. 工具报告 ACCESSIBILITY_UNAVAILABLE 等错误时，说明动作未执行，不要改用坐标或 Shell 重放。\n" +
+                    "9. 删除、支付、发送等不可逆操作先一句话确认；普通打开、点击、输入直接执行。\n" +
+                    "10. 完成后用一两句话说明真实结果；失败或未确认要直说，不编造。"
+            )
+        )
+        if (config.terminalTools) {
+            messages.put(
+                systemMessage(
+                    "【终端】执行命令/读写文件/查包名用 terminal：Android 用 environment=android，Linux 用 environment=linux。" +
+                        "连续命令先 action=open 拿 session_id 再 exec；长命令用 async。不要查找、结束或重启 llama-server/weixuan 进程。"
+                )
+            )
+        }
+        if (rootAvailable) {
+            messages.put(systemMessage("【Root】可用 Root Shell 只读检查应用私有数据；先确认路径和格式，不修改源数据。"))
+        }
+        if (config.systemPrompt.isNotBlank()) {
+            messages.put(systemMessage(config.systemPrompt))
+        }
+        buildMemorySystemMessage(memoryContext, writable = true)?.let(messages::put)
         buildSkillSystemMessage(skillContext)?.let(messages::put)
         return messages
     }

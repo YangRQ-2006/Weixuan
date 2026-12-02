@@ -473,6 +473,28 @@ class OpenAiChatCompletionsProviderTest {
         }
     }
 
+    @Test
+    fun localNoThinkDoesNotMutateOrAccumulateInSharedHistory() {
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "hi"))
+        val bodies = mutableListOf<String>()
+        val body = buildString {
+            append(sseChunk(JSONObject().put("content", "ok"), finishReason = "stop"))
+            append("data: [DONE]\n\n")
+        }
+
+        withSseServer(body, onRequest = bodies::add) { baseUrl ->
+            val request = providerRequest(baseUrl).copy(messages = messages)
+            OpenAiChatCompletionsProvider.complete(request, AgentRunController())
+            OpenAiChatCompletionsProvider.complete(request, AgentRunController())
+        }
+
+        // 调用方持有的历史不能被原地追加 /no_think，否则每轮都会重复累积。
+        assertEquals("hi", messages.getJSONObject(0).getString("content"))
+        val sent = bodies.map { JSONObject(it).getJSONArray("messages").getJSONObject(0).getString("content") }
+        assertEquals(listOf("hi /no_think", "hi /no_think"), sent)
+        assertTrue(sent.all { it.count { part -> part == '/' } == 1 && it.contains("/no_think") })
+    }
+
     private fun providerRequest(
         baseUrl: String,
         configTransform: (AgentModelClient.ModelConfig) -> AgentModelClient.ModelConfig = { it }
