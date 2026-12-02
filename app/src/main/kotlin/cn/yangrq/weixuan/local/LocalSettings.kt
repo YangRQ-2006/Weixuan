@@ -353,6 +353,20 @@ object LocalSettings {
         p.edit().remove("$KEY_DOWNLOADS.$modelId").apply()
     }
 
+    /**
+     * 全部仍在记录中的下载任务（模型 id → DownloadManager id）。
+     *
+     * 供 [ModelDownloadService] 汇总通知栏进度用：进程被杀后重建也能从这份记录里认回任务。
+     * 键可能带 `#mmproj` 后缀（多模态视觉塔）。
+     */
+    fun downloadIds(): Map<String, Long> = p.all.entries
+        .filter { it.key.startsWith("$KEY_DOWNLOADS.") }
+        .mapNotNull { entry ->
+            (entry.value as? Long)?.takeIf { it > 0 }
+                ?.let { entry.key.removePrefix("$KEY_DOWNLOADS.") to it }
+        }
+        .toMap()
+
     /** 回环服务基地址，供 UI 展示与排障。 */
     fun baseUrl(): String = "http://127.0.0.1:$port/v1"
 }

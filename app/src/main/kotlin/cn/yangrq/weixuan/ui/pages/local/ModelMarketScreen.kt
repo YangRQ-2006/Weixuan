@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,7 +26,10 @@ import cn.yangrq.weixuan.ui.components.EtaPreferenceGroupTitle
 import cn.yangrq.weixuan.ui.components.EtaPreferenceIcon
 import cn.yangrq.weixuan.ui.components.MiuixScaffoldPage
 import cn.yangrq.weixuan.ui.design.XuanGlyphType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -44,36 +48,50 @@ internal fun ModelMarketScreen(
     onOpenLocalModels: () -> Unit,
 ) {
     val appContext = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(mapOf<String, ModelDownloadStatus>()) }
     var downloadedIds by remember { mutableStateOf(emptySet<String>()) }
     var freeMb by remember { mutableStateOf(0L) }
     var message by remember { mutableStateOf("") }
 
-    fun refresh() {
-        status = LocalModelCatalog.MODELS.associate { it.id to LocalModelCatalog.status(appContext, it) }
-        downloadedIds = LocalModelCatalog.MODELS
-            .filter { LocalModelCatalog.isDownloaded(appContext, it) }
-            .map { it.id }
-            .toSet()
-        freeMb = runCatching {
-            val dir = LocalSettings.internalModelsDir(appContext)
-            val stat = StatFs(if (dir.exists()) dir.absolutePath else appContext.filesDir.absolutePath)
-            stat.availableBytes / 1024 / 1024
-        }.getOrDefault(0L)
+    /** 读一次下载状态。DownloadManager 查询与文件探测都放 IO，避免主线程轮询拖慢滑动。 */
+    suspend fun refresh() {
+        val snapshot = withContext(Dispatchers.IO) {
+            val statuses = LocalModelCatalog.MODELS
+                .associate { it.id to LocalModelCatalog.status(appContext, it) }
+            val downloaded = LocalModelCatalog.MODELS
+                .filter { LocalModelCatalog.isDownloaded(appContext, it) }
+                .map { it.id }
+                .toSet()
+            val free = runCatching {
+                val dir = LocalSettings.internalModelsDir(appContext)
+                val stat = StatFs(if (dir.exists()) dir.absolutePath else appContext.filesDir.absolutePath)
+                stat.availableBytes / 1024 / 1024
+            }.getOrDefault(0L)
+            Triple(statuses, downloaded, free)
+        }
+        status = snapshot.first
+        downloadedIds = snapshot.second
+        freeMb = snapshot.third
     }
 
-    LaunchedEffect(Unit) { refresh() }
-
-    /** 有活动下载时每秒刷新一次进度；无活动下载则静默（避免无谓重绘）。 */
-    LaunchedEffect(status) {
-        val active = status.values.any {
-            it.state == DownloadState.RUNNING ||
-                it.state == DownloadState.PENDING ||
-                it.state == DownloadState.PAUSED
-        }
-        if (active) {
-            delay(1000)
+    /**
+     * 固定 key 的死循环 + 每轮重读 active，**不要**用 `LaunchedEffect(status)`。
+     *
+     * 旧写法的问题：状态 map 内容没变化时 Compose 认为状态相等、不会重启该 effect。
+     * 下载刚入队时进度就是 0 字节/0%，刷新一次后 map 不变 → 协程结束 → 永久停在 0%，
+     * 即使系统下载器已经把文件下完也不会再更新。改成每轮自己判断 active，始终续命。
+     * 空闲时降到 3 秒一次，避免页面开着时的无谓重绘。
+     */
+    LaunchedEffect(Unit) {
+        while (true) {
             refresh()
+            val active = status.values.any {
+                it.state == DownloadState.RUNNING ||
+                    it.state == DownloadState.PENDING ||
+                    it.state == DownloadState.PAUSED
+            }
+            delay(if (active) 1000L else 3000L)
         }
     }
 
@@ -90,7 +108,7 @@ internal fun ModelMarketScreen(
                     startAction = {
                         EtaPreferenceIcon(glyph = XuanGlyphType.Model, tint = EtaPreferenceColors.Blue)
                     },
-                    onClick = { refresh() },
+                    onClick = { scope.launch { refresh() } },
                 )
                 if (message.isNotBlank()) {
                     EtaPreferenceDivider()
@@ -122,12 +140,12 @@ internal fun ModelMarketScreen(
                                     LocalModelCatalog.enqueue(appContext, model)
                                     message = "已加入下载：${model.title}" +
                                         if (model.multimodal) "（含视觉塔 ${fmtSize(model.companionSizeMb)}）" else ""
-                                    refresh()
+                                    scope.launch { refresh() }
                                 },
                                 onCancel = {
                                     LocalModelCatalog.cancel(appContext, model)
                                     message = "已取消：${model.title}"
-                                    refresh()
+                                    scope.launch { refresh() }
                                 },
                             )
                         }

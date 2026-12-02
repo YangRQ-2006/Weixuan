@@ -383,14 +383,15 @@ object LocalModelCatalog {
 
     // ---------------------------------------------------------------- 下载
 
-    /** 把模型交给系统 DownloadManager 下载（后台保活 + 断点续传 + 通知栏进度）。 */
+    /** 把模型交给系统 DownloadManager 下载（后台保活 + 断点续传），进度由 [ModelDownloadService] 汇总通知。 */
     fun enqueue(context: Context, model: LocalCatalogModel): Long {
         modelsDir(context)
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(model.urls.first()))
             .setTitle(model.title)
             .setDescription("微玄 · 端侧模型下载（可后台继续）")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+            // 系统自带通知与自建的汇总通知会重复，这里交给 ModelDownloadService 统一显示。
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
             .setDestinationInExternalFilesDir(context, null, "$MODEL_DIR/${model.fileName}")
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
@@ -405,7 +406,7 @@ object LocalModelCatalog {
                     val req = DownloadManager.Request(Uri.parse(companionUrl))
                         .setTitle("${model.title} · 视觉塔")
                         .setDescription("微玄 · 多模态视觉塔（可后台继续）")
-                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
                         .setDestinationInExternalFilesDir(context, null, "$MODEL_DIR/$companion")
                         .setAllowedOverMetered(true)
                         .setAllowedOverRoaming(false)
@@ -413,6 +414,7 @@ object LocalModelCatalog {
                 }.onFailure { Log.w(TAG, "视觉塔入队失败：${it.message}") }
             }
         }
+        ModelDownloadService.start(context)
         return id
     }
 
