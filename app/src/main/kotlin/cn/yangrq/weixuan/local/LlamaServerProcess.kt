@@ -613,7 +613,11 @@ object LlamaServerProcess {
                 }
                 Thread.sleep(500)
             }
-            fail("llama-server 就绪超时（${readyBudgetMs / 1000} 秒），可能仍在加载或后端挂起" + tailText(tail))
+            fail(
+                "llama-server 就绪超时（${readyBudgetMs / 1000} 秒），可能仍在加载或后端挂起" +
+                    "｜健康探测：${lastProbeError.get().ifBlank { "无响应" }}" +
+                    tailText(tail),
+            )
         }.getOrElse {
             fail("llama-server 启动失败：${it.message}")
         }
@@ -904,11 +908,18 @@ object LlamaServerProcess {
         }
     }
 
-    private fun probe(port: Int): Boolean = runCatching {        val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection)
+    private val lastProbeError = java.util.concurrent.atomic.AtomicReference("")
+
+    private fun probe(port: Int): Boolean = runCatching {
+        val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection)
         conn.connectTimeout = 800
         conn.readTimeout = 800
         val code = conn.responseCode
         conn.disconnect()
+        if (code != 200) lastProbeError.set("HTTP $code")
         code == 200
-    }.getOrDefault(false)
+    }.getOrElse {
+        lastProbeError.set("${it.javaClass.simpleName}: ${it.message}")
+        false
+    }
 }

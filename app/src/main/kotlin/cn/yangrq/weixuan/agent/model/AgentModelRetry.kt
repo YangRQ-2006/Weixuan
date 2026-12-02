@@ -197,6 +197,9 @@ internal class AgentModelRetry(
                         recoveryAllowed = false,
                     )
                 }
+                // 模型文件存在、但引擎是 IDLE（例如熄屏/退后台后被空闲守卫卸载）：
+                // 不再误报“没有下载模型”，交给请求重试/手动重新加载处理。
+                android.util.Log.i("AgentModelRetry", "本地模型文件存在，引擎 IDLE，放行请求")
                 return
             }
         }
