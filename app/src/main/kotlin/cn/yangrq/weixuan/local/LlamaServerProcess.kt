@@ -320,14 +320,28 @@ object LlamaServerProcess {
         // （native 校验 "draft model vocab type must match target model" 自引用恒过）。
         // 仅对含原生 MTP 头的架构启用（当前 = qwen35）；其余模型保持禁用，
         // 命令行与改动前逐字节一致。native 初始化失败会回退纯解码（不影响加载）。
+        val specNgramDraftMax = LocalSettings.specNgramDraftMax
         val speculativeArgs = if (footprint.arch == MTP_ARCH) {
             Log.i(TAG, "MTP 投机解码：arch=${footprint.arch}，draft=目标模型自身（nextn 头），n_max=1")
+            if (specNgramDraftMax > 0) {
+                Log.i(TAG, "MTP 与 n-gram 投机二选一：当前模型自带 MTP 头，忽略 n-gram 设置")
+            }
             listOf(
                 "--spec-type", "draft-mtp",
                 "--spec-draft-model", modelPath,
                 "--spec-draft-n-max", "1",
                 "--spec-draft-n-min", "1",
                 "--spec-draft-p-min", "0.5",
+            )
+        } else if (specNgramDraftMax > 0) {
+            // n-gram 投机（2026-12-02 新增，默认关闭）：不加载草稿模型、零额外权重内存，
+            // 用上下文里已出现过的 token 片段做候选，交给目标模型批量验证。
+            // 对工具 JSON / 代码这类重复度高的输出收益最大（实测区间 1.2–1.7×），
+            // 开放式写作基本无效；因此只做成开关，是否默认启用由真机 A/B 决定。
+            Log.i(TAG, "n-gram 投机解码：arch=${footprint.arch}，draft-max=$specNgramDraftMax")
+            listOf(
+                "--spec-type", "ngram-simple",
+                "--draft-max", specNgramDraftMax.toString(),
             )
         } else {
             emptyList()
@@ -520,6 +534,14 @@ object LlamaServerProcess {
                 // OPPOLL=1 时降到 759 t/s / 12.10 t/s（忙轮询占住 CPU 核，拖慢 host 侧给 DSP 备料）。
                 // 结论：该开关收益依赖上下文长度、不可靠，不进入默认路径。若将来要重试，
                 // 必须用**接近真实 Agent prompt（5k token 级）**做同机背靠背对照。
+                //
+                // HTP 功耗模式（2026-12-02）：默认不注入 = 上游 default（当前 alias 到 burst，
+                // 最高时钟、关闭 DCVS）。用户可在「本地模型 → 运行设置」切换成 balanced 等档位，
+                // 用于真机 A/B；未选择时命令行与环境变量与改动前完全一致。
+                LocalSettings.hexPowerMode.takeIf { it.isNotBlank() }?.let { mode ->
+                    pb.environment()["GGML_HEXAGON_POWER_MODE"] = mode
+                    Log.i(TAG, "HTP 功耗模式：$mode")
+                }
             }
             val p = pb.start()
             process = p

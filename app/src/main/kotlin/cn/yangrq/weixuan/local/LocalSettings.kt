@@ -369,4 +369,38 @@ object LocalSettings {
 
     /** 回环服务基地址，供 UI 展示与排障。 */
     fun baseUrl(): String = "http://127.0.0.1:$port/v1"
+
+    // ── HTP 功耗模式（2026-12-02）───────────────────────────────────────────
+    // 上游 Hexagon 后端用 GGML_HEXAGON_POWER_MODE 控制 DCVS：未设置时 default 实际 alias
+    // 到 burst（最高时钟、关闭 DCVS），长负载会热节流。这里只做「可配置」，默认值保持
+    // 空串 = 不注入环境变量 = 与改动前逐字节一致，是否切换由真机 A/B 决定。
+    private const val KEY_HEX_POWER_MODE = "hex_power_mode"
+
+    /** 空串表示不注入（保持上游默认 burst 行为）。 */
+    var hexPowerMode: String
+        get() = p.getString(KEY_HEX_POWER_MODE, "").orEmpty()
+        set(value) = p.edit().putString(KEY_HEX_POWER_MODE, value.trim()).apply()
+
+    /** 合法的 HTP 功耗模式，按功耗从低到高排列（取自上游 snapdragon README）。 */
+    val HEX_POWER_MODES: List<String> = listOf(
+        "",
+        "low_power_saver",
+        "power_saver",
+        "high_power_saver",
+        "low_balanced",
+        "balanced",
+        "high_performance",
+        "sustained_high_performance",
+        "burst",
+    )
+
+    // ── n-gram 投机解码（2026-12-02）────────────────────────────────────────
+    // 零额外内存的草稿方式：用上下文里已出现过的 token 片段做候选，再交给目标模型批量验证。
+    // 对工具 JSON、代码这类高度重复的输出收益最大；对开放式写作基本无效。
+    // 0 = 关闭（默认，保持现有行为）；其余值为 --draft-max，即每次最多草拟多少 token。
+    private const val KEY_SPEC_NGRAM = "spec_ngram_draft_max"
+
+    var specNgramDraftMax: Int
+        get() = p.getInt(KEY_SPEC_NGRAM, 0).coerceIn(0, 64)
+        set(value) = p.edit().putInt(KEY_SPEC_NGRAM, value.coerceIn(0, 64)).apply()
 }

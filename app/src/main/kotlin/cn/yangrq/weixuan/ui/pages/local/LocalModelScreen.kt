@@ -84,6 +84,11 @@ internal fun LocalModelScreen(
     // 可选列表由**设备探测**决定，而不是硬编码：让 llama-server 自己报一遍可用设备
     //（--list-devices），只把本机真能跑起来的口味摆到 UI 上，避免"选了 GPU 结果起不来"。
     var backendId by remember { mutableStateOf(LocalSettings.localBackend) }
+    // ── HTP 功耗模式 / n-gram 投机（2026-12-02）────────────────────────────
+    // 两项都默认「不改现状」：功耗模式为空 = 不注入环境变量（上游别名 burst）；
+    // n-gram 为 0 = 关闭。是否改成默认值，等真机 A/B 结论。
+    var hexPowerMode by remember { mutableStateOf(LocalSettings.hexPowerMode) }
+    var ngramDraftMax by remember { mutableStateOf(LocalSettings.specNgramDraftMax) }
     var backendOptions by remember { mutableStateOf(LocalBackend.entries.toList()) }
     // 兼容性判定（2026-10-02，抄自 PocketOrca）：后端 × 量化格式 × 设备
     var compatByBackend by remember { mutableStateOf(emptyMap<String, ModelCompat.Verdict>()) }
@@ -422,6 +427,62 @@ internal fun LocalModelScreen(
                         // 换口味后设备集合可能变化，重新探测
                         LocalBackend.invalidateProbe()
                         message = "推理后端已切换为「${picked.label}」，重新加载模型后生效"
+                    },
+                )
+                EtaPreferenceDivider()
+                // NPU 功耗模式（2026-12-02）：上游 default 实际 alias 到 burst（满频、关 DCVS）。
+                // 这里只提供档位，默认仍是「不注入」，不改变现有行为；切档后需重新加载模型。
+                val powerModes = listOf(
+                    "" to "默认（不注入，等同 burst）",
+                    "sustained_high_performance" to "持续高性能（长负载友好）",
+                    "high_performance" to "高性能",
+                    "balanced" to "均衡",
+                    "low_balanced" to "低功耗均衡",
+                    "high_power_saver" to "较省电",
+                    "power_saver" to "省电",
+                    "low_power_saver" to "极省电",
+                    "burst" to "burst（满频、关 DCVS）",
+                )
+                EtaDropdownPreference(
+                    title = "NPU 功耗模式",
+                    summary = "仅 Hexagon(NPU) 后端生效；切换后需重新加载模型。真机 A/B 用，默认保持现状",
+                    items = powerModes.map { DropdownItem(text = it.second) },
+                    selectedIndex = powerModes.indexOfFirst { it.first == hexPowerMode }.coerceAtLeast(0),
+                    enabled = selfBuiltOn && !busy,
+                    startAction = {
+                        EtaPreferenceIcon(glyph = XuanGlyphType.Stop, tint = EtaPreferenceColors.Yellow)
+                    },
+                    onSelectedIndexChange = { index ->
+                        val picked = powerModes.getOrNull(index)
+                            ?: return@EtaDropdownPreference
+                        hexPowerMode = picked.first
+                        LocalSettings.hexPowerMode = picked.first
+                        message = "NPU 功耗模式改为「${picked.second}」，重新加载模型后生效"
+                    },
+                )
+                EtaPreferenceDivider()
+                // n-gram 投机解码（2026-12-02）：零额外权重内存，对工具 JSON / 代码类输出收益最大。
+                // 与 MTP 互斥：模型自带 nextn 头时始终优先 MTP（命令行里会打印提示）。
+                val ngramOptions = listOf(0 to "关闭（默认）", 16 to "草拟 16 token", 32 to "草拟 32 token", 64 to "草拟 64 token")
+                EtaDropdownPreference(
+                    title = "n-gram 投机解码",
+                    summary = "不加载草稿模型、不占额外内存；对工具调用 JSON 与代码类输出更有效，改完需重新加载",
+                    items = ngramOptions.map { DropdownItem(text = it.second) },
+                    selectedIndex = ngramOptions.indexOfFirst { it.first == ngramDraftMax }.coerceAtLeast(0),
+                    enabled = selfBuiltOn && !busy,
+                    startAction = {
+                        EtaPreferenceIcon(glyph = XuanGlyphType.Stop, tint = EtaPreferenceColors.Green)
+                    },
+                    onSelectedIndexChange = { index ->
+                        val picked = ngramOptions.getOrNull(index)
+                            ?: return@EtaDropdownPreference
+                        ngramDraftMax = picked.first
+                        LocalSettings.specNgramDraftMax = picked.first
+                        message = if (picked.first == 0) {
+                            "n-gram 投机已关闭，重新加载模型后生效"
+                        } else {
+                            "n-gram 投机设为草拟 ${picked.first} token，重新加载模型后生效"
+                        }
                     },
                 )
                 EtaPreferenceDivider()
