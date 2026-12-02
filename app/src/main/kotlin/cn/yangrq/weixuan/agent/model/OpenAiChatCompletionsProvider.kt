@@ -39,7 +39,7 @@ private const val MAX_OUTPUT_TOKENS = 2048
  * 不是让模型写长文。云端/纯聊天不受影响。单步输出从 100~300 token 压到
  * 30~80 token，decode 时间能直接省掉一半以上（decode 是每 token 一次全量 KV 读）。
  */
-private const val LOCAL_TOOL_OUTPUT_TOKENS = 320
+private const val LOCAL_TOOL_OUTPUT_TOKENS = 384
 
 /**
  * 历史 token 硬上限（2026-12-02）。
@@ -318,6 +318,11 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             "chat_template_kwargs",
             JSONObject().put("enable_thinking", thinking),
         )
+        // 兜底（2026-12-02）：同一版本的 server 也支持 reasoning_effort，`none` 会被映射成
+        // enable_thinking=false。有些模板只读 reasoning_effort、不读模板变量，两条一起发能覆盖
+        // 两种情况；思考开启时不发（避免覆盖用户/厂商的高 effort 设置）。
+        if (!thinking) request.put("reasoning_effort", "none")
+        Log.i(TAG, "本地思考开关：enable_thinking=$thinking（hasTools=$hasTools）")
     }
 
     /**
@@ -770,6 +775,13 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         // 客户端测速（流式无 timings 时兜底）：usage 可能整体为 null，若直接 usage?.copy(...)
         // 会把测出来的速度一起丢掉，导致界面永远看不到 tok/s。
         val baseUsage = usage ?: AgentTokenUsage()
+        // 思考开关是否生效的现场证据：关闭思考时仍出现 reasoning 段，说明模板变量没被采纳。
+        if (reasoningContent.isNotEmpty()) {
+            Log.i(
+                TAG,
+                "响应含思考段 ${reasoningContent.length} 字；本地开关 thinkingEnabled=${LocalSettings.thinkingEnabled}",
+            )
+        }
         val mergedUsage = baseUsage.copy(
             tokensPerSecond = usage?.tokensPerSecond ?: measuredSpeed,
             ttftMs = usage?.ttftMs ?: measuredTtft,
