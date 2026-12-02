@@ -14,6 +14,7 @@ import android.os.Looper
 import cn.yangrq.weixuan.R
 import cn.yangrq.weixuan.core.AndroidAgentLogger
 import cn.yangrq.weixuan.core.safeLogType
+import cn.yangrq.weixuan.local.LocalEngineIdleGuard
 import cn.yangrq.weixuan.local.LocalSettings
 import cn.yangrq.weixuan.ui.MainActivity
 import java.util.concurrent.atomic.AtomicLong
@@ -79,6 +80,8 @@ internal class AgentExecutionService : Service() {
         if (instance === this) instance = null
         // 销毁时同样收回本服务拥有的任务。回收在独立有界工作线程上完成，不阻塞 Main。
         stopQueue.close(leases.drainOwner(owner))
+        // 服务被回收：若不在服务器保活模式，顺手判断一次是否该卸引擎（guard 内部还会查服务器模式与租约）。
+        LocalEngineIdleGuard.maybeUnload("service_destroyed")
         super.onDestroy()
     }
 
@@ -226,6 +229,9 @@ internal class AgentExecutionService : Service() {
         fun release(id: String) {
             leases.release(id)
             mainHandler.post { instance?.refreshNotification() }
+            // 2026-12-02：任务结束后补一次条件卸载。熄屏/退后台时若因「任务在跑」跳过了卸载，
+            // 这里是唯一能把引擎收回来的时机（否则 2.4GB 权重会在后台常驻到下次打开 App）。
+            LocalEngineIdleGuard.maybeUnload("run_finished")
         }
     }
 }

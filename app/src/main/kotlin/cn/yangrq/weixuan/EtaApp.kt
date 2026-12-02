@@ -26,6 +26,7 @@ import cn.yangrq.weixuan.data.repository.McpServerRepository
 import cn.yangrq.weixuan.data.repository.LinuxEnvironmentSettingsRepository
 import cn.yangrq.weixuan.data.repository.ProviderRepository
 import cn.yangrq.weixuan.local.GenieXLocalEngine
+import cn.yangrq.weixuan.local.LocalEngineIdleGuard
 import cn.yangrq.weixuan.local.LocalServerHost
 import cn.yangrq.weixuan.local.LocalSettings
 import cn.yangrq.weixuan.ui.app.PredictiveBackController
@@ -76,15 +77,18 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         // P0 修复（2026-10-11）：未开服务器模式时，App 退后台立即卸载引擎。
         // 根因：llama-server 进程常驻 + slot 轮询保存任务周期唤醒 CPU
         // → 待机仅 3 小时。服务器模式开启时保持常驻（设计用途：常驻推理服务器）。
+        //
+        // 2026-12-02 二次修复：退后台/熄屏都带 `hasActiveWork` 门控，但任务结束**从来没人
+        // 补一次卸载**——「熄屏时正好在跑任务」会跳过卸载并永久常驻。现在统一交给
+        // [LocalEngineIdleGuard]：可见性、亮屏、任务、服务器模式四个条件集中判定。
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                LocalEngineIdleGuard.setAppVisible(true)
+            }
+
             override fun onStop(owner: LifecycleOwner) {
-                if (LocalSettings.localServerEnabled) return
-                // 任务仍在跑（推理/Agent 租约未释放）时不能抽走 llama-server。
-                if (AgentExecutionService.hasActiveWork) return
-                applicationScope.launch {
-                    runCatching { GenieXLocalEngine.unload() }
-                        .onFailure { Log.w("EtaApp", "后台卸载引擎失败：${it.message}") }
-                }
+                LocalEngineIdleGuard.setAppVisible(false)
+                LocalEngineIdleGuard.maybeUnload("app_stop")
             }
         })
 
@@ -96,16 +100,19 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
             registerReceiver(
                 object : BroadcastReceiver() {
                     override fun onReceive(context: Context?, intent: Intent?) {
-                        if (intent?.action != Intent.ACTION_SCREEN_OFF) return
-                        if (LocalSettings.localServerEnabled) return
-                        if (AgentExecutionService.hasActiveWork) return
-                        applicationScope.launch {
-                            runCatching { GenieXLocalEngine.unload() }
-                                .onFailure { Log.w("EtaApp", "熄屏卸载引擎失败：${it.message}") }
+                        when (intent?.action) {
+                            Intent.ACTION_SCREEN_OFF -> {
+                                LocalEngineIdleGuard.setScreenOn(false)
+                                LocalEngineIdleGuard.maybeUnload("screen_off")
+                            }
+                            Intent.ACTION_SCREEN_ON -> LocalEngineIdleGuard.setScreenOn(true)
                         }
                     }
                 },
-                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                },
                 Context.RECEIVER_NOT_EXPORTED,
             )
         }.onFailure { Log.w("EtaApp", "注册熄屏监听失败：${it.message}") }
