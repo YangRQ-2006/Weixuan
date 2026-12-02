@@ -5,6 +5,7 @@ import cn.yangrq.weixuan.agent.runtime.AgentTokenUsage
 import cn.yangrq.weixuan.data.model.OpenAiEndpointMode
 import cn.yangrq.weixuan.local.LocalSettings
 import cn.yangrq.weixuan.data.model.ProviderSourceTypes
+import cn.yangrq.weixuan.config.Prefs
 import cn.yangrq.weixuan.data.provider.ProviderSourceRegistry
 import cn.yangrq.weixuan.local.GenieXLocalEngine
 import cn.yangrq.weixuan.local.LlamaServerProcess
@@ -264,7 +265,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         val isLocal = config.baseUrl.contains("127.0.0.1") || config.baseUrl.contains("localhost")
         // Agent 单步（带工具）默认关思考：一步只需要一个动作，思考 token 往往比动作本身还长。
         // 纯聊天仍尊重用户的全局开关。
-        val disable = !LocalSettings.thinkingEnabled || (hasTools && isLocal)
+        val disable = !localThinkingAllowed() || (hasTools && isLocal)
         if (!disable) return messages
         if (!isLocal) return messages
         if (messages.length() == 0) return messages
@@ -313,7 +314,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         if (!url.contains("127.0.0.1") && !url.contains("localhost")) return
         // 带工具的 Agent 单步强制关思考（与 applyLocalThinkingSwitch 保持一致）；
         // 纯聊天仍按用户全局开关。
-        val thinking = if (hasTools) false else LocalSettings.thinkingEnabled
+        val thinking = if (hasTools) false else localThinkingAllowed()
         request.put(
             "chat_template_kwargs",
             JSONObject().put("enable_thinking", thinking),
@@ -324,6 +325,16 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         if (!thinking) request.put("reasoning_effort", "none")
         Log.i(TAG, "本地思考开关：enable_thinking=$thinking（hasTools=$hasTools）")
     }
+
+    /**
+     * 本地思考的**最终生效值**：本地页开关与全局「深度思考」开关取交集。
+     *
+     * 2026-12-02 修复：此前本地路径只读 [LocalSettings.thinkingEnabled]，用户在设置主页关掉
+     * 「深度思考」后对本地模型完全无效（两个开关各写各的 SharedPreferences）。取交集后
+     * 任一开关关闭都能真正停掉思考；两处都开才思考。
+     */
+    private fun localThinkingAllowed(): Boolean =
+        LocalSettings.thinkingEnabled && Prefs.isEnabled(Prefs.Keys.AGENT_THINKING_ENABLED)
 
     /**
      * 历史裁剪（本地小窗口优化）：只保留最近 maxCount 条消息，并保证 tool 消息与其

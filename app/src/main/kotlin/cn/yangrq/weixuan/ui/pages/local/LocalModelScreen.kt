@@ -517,7 +517,14 @@ internal fun LocalModelScreen(
                 EtaPreferenceDivider()
                 EtaSwitchPreference(
                     title = "思考模式",
-                    summary = "关闭后本地模型直接作答，速度大幅提升（复杂推理质量略降）",
+                    summary = if (!cn.yangrq.weixuan.config.Prefs.isEnabled(
+                            cn.yangrq.weixuan.config.Prefs.Keys.AGENT_THINKING_ENABLED,
+                        )
+                    ) {
+                        "全局「深度思考」已关闭，本地思考不会生效；需先在设置主页打开"
+                    } else {
+                        "关闭后本地模型直接作答，速度大幅提升（复杂推理质量略降）"
+                    },
                     checked = thinkingOn,
                     onCheckedChange = { enabled ->
                         thinkingOn = enabled
