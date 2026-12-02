@@ -162,13 +162,28 @@ internal class AgentModelRetry(
                 // 注意探测失败时按"有模型"处理（getOrDefault(true)）——引导检查**绝不允许**
                 // 成为正常请求的阻断因素。
                 val hasAnyModel = runCatching {
-                    // Context-free：本类拿不到 Context，LocalSettings.init() 已缓存 appCtx；
-                    // 返回 null（尚未初始化）时按"不确定"处理 → 不阻断请求。
-                    val dir = cn.yangrq.weixuan.local.LocalSettings.internalModelsDirOrNull()
-                        ?: return@runCatching true
-                    dir.listFiles { f ->
-                        f.name.endsWith(".gguf", true) && !f.name.startsWith("mmproj-")
-                    }?.isNotEmpty() == true
+                    // ① 当前配置的模型文件（可能是外部 FUSE 路径，也可能是内部 f2fs 路径）。
+                    val configured = cn.yangrq.weixuan.local.LocalSettings.customModelPath
+                    if (configured.isNotBlank() && java.io.File(configured).isFile) return@runCatching true
+                    // ② 内部目录（`filesDir/models`，O_DIRECT 路径）。
+                    val internalEmpty = cn.yangrq.weixuan.local.LocalSettings.internalModelsDirOrNull()
+                        ?.let { dir ->
+                            dir.listFiles { f ->
+                                f.name.endsWith(".gguf", true) && !f.name.startsWith("mmproj-")
+                            }?.isEmpty() != false
+                        }
+                    if (internalEmpty == false) return@runCatching true
+                    // ③ 外部目录（`Android/data/<pkg>/files/models`，模型默认下载位置）。
+                    val externalEmpty = cn.yangrq.weixuan.local.LocalSettings.externalModelsDirOrNull()
+                        ?.let { dir ->
+                            dir.listFiles { f ->
+                                f.name.endsWith(".gguf", true) && !f.name.startsWith("mmproj-")
+                            }?.isEmpty() != false
+                        }
+                    if (externalEmpty == false) return@runCatching true
+                    // 三处都没探测到才判定"没有模型"；任何一处返回 null（未初始化/无外部存储）都不阻断。
+                    if (internalEmpty == null || externalEmpty == null) return@runCatching true
+                    internalEmpty && externalEmpty
                 }.getOrDefault(true)
                 if (!hasAnyModel) {
                     throw AgentModelFailure(

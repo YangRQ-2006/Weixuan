@@ -301,6 +301,13 @@ object LocalSettings {
     fun internalModelsDirOrNull(): java.io.File? = appCtx?.let { internalModelsDir(it) }
 
     /**
+     * Context-free 外部模型目录（App 专属外部存储 `Android/data/<pkg>/files/models`）。
+     * 只读探测用，不创建目录；尚未初始化时返回 null。
+     */
+    fun externalModelsDirOrNull(): java.io.File? =
+        appCtx?.getExternalFilesDir(null)?.let { java.io.File(it, "models") }
+
+    /**
      * 把外部目录（FUSE）里的 .gguf 迁到内部存储，使 O_DIRECT 生效。幂等、可失败即返回。
      *
      * 关键细节：源路径必须用 `/data/media/0/...` 别名，**不能**用 `/storage/emulated/0/...`。
