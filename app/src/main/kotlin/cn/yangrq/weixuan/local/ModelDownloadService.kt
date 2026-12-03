@@ -22,11 +22,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 模型下载进度通知（2026-12-02）。
+ * 模型下载进度通知（2026-12-02；2026-12-03 改为「仅后台显示」）。
  *
  * 为什么需要它：模型下载交给系统 [DownloadManager]，App 自己的界面只在“模型市场”页开着时
  * 才看得到进度；退到后台就只剩系统那条通知（部分 ROM 还会折叠/隐藏它）。这里用一个
  * dataSync 前台服务把「所有在下的模型」汇总成一条常驻通知，进度每秒刷新，下完自动收掉。
+ *
+ * **2026-12-03 行为调整**：用户要求「App 内看进度条，退出微玄后才进通知栏」。
+ * 因此服务不再在入队时启动，而是由 [showInBackground] 在应用退到后台时启动、
+ * 由 [hideInForeground] 在回到前台时收掉。退后台时启动前台服务属于系统允许的
+ * 「从可见状态转入后台」豁免，不会命中 Android 12+ 的后台启动限制。
  *
  * 边界：
  * - 只读 [LocalSettings.downloadIds] 里记录的任务，不自己发起下载；
@@ -40,11 +45,40 @@ class ModelDownloadService : Service() {
         private const val CHANNEL = "model_download"
         private const val NOTIFICATION_ID = 0x5E2D
 
-        /** 从任意前台上下文启动；后台启动被系统拒绝时只记日志，不影响下载本身。 */
-        fun start(context: Context) {
+        /**
+         * 进程内「是否有待跟踪的下载」。
+         *
+         * 用它而不是每次去查 DownloadManager：`onStop` 里要**同步**决定是否启动前台服务，
+         * 一旦让出主线程做 binder 查询，就可能错过「从可见转入后台」的启动豁免窗口。
+         * 服务自己仍会以 DownloadManager 为准，发现其实没任务就立刻收摊，所以这里只是提示。
+         */
+        @Volatile
+        private var hasWork = false
+
+        @Volatile
+        private var instance: ModelDownloadService? = null
+
+        /** 入队成功后调用：只是置位，不启动服务（App 内不弹通知）。 */
+        fun noteEnqueued() {
+            hasWork = true
+        }
+
+        /** App 退到后台：有下载就启动进度服务，没有则什么都不做。 */
+        fun showInBackground(context: Context) {
+            if (!hasWork) return
             runCatching {
                 context.startForegroundService(Intent(context, ModelDownloadService::class.java))
-            }.onFailure { Log.w(TAG, "启动下载进度服务失败：${it.message}") }
+            }.onFailure { Log.w(TAG, "后台启动下载进度服务失败：${it.message}") }
+        }
+
+        /** App 回到前台：收掉通知（进度改由页面内的进度条展示）。 */
+        fun hideInForeground() {
+            instance?.let { service ->
+                runCatching {
+                    service.stopForeground(STOP_FOREGROUND_REMOVE)
+                    service.stopSelf()
+                }.onFailure { Log.w(TAG, "收起下载通知失败：${it.message}") }
+            }
         }
     }
 
@@ -55,6 +89,8 @@ class ModelDownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        hasWork = true
         ensureChannel()
         startForeground(NOTIFICATION_ID, buildNotification(percent = -1, downloaded = 0, total = 0))
         scope.launch {
@@ -63,6 +99,7 @@ class ModelDownloadService : Service() {
                 if (!active) {
                     idleTicks++
                     if (idleTicks >= 2) {
+                        hasWork = false
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                         break
@@ -80,6 +117,7 @@ class ModelDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         scope.cancel()
         super.onDestroy()
     }

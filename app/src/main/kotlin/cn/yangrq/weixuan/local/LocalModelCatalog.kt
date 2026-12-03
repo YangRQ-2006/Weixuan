@@ -20,11 +20,21 @@ import java.io.File
 data class LocalCatalogModel(
     val id: String,
     val title: String,
+    /**
+     * 一行标语：市场列表里**只显示这一句**（≤ 18 字）。
+     *
+     * 2026-12-03 拆分的理由：原来把整段介绍塞进 `summary`，列表行会撑成 4~6 行、
+     * 满屏长句，模型之间反而看不出差别。列表要的是「一眼分清」，细节留给详情弹窗。
+     */
+    val tagline: String = "",
+    /** 详情说明：完整介绍，只在「模型详情」弹窗里显示。 */
     val summary: String,
     val fileName: String,
     val sizeMb: Long,
     val urls: List<String>,
     val tier: ModelTier = ModelTier.MAIN,
+    /** 主推模型：市场页顶部单独一张大卡展示，不再重复出现在分层列表里。 */
+    val recommended: Boolean = false,
     /**
      * 多模态视觉塔（**伴生文件**，2026-10-04 新增）。
      *
@@ -95,103 +105,36 @@ object LocalModelCatalog {
      * 第三方作者（非 unsloth）的 GGUF 直链。
      *
      * 注意：`enqueue` 只用 `urls.first()`，所以第三方源必须把 hf-mirror 排第一。
-     * 现用于 Qwen2.5 系列 / InternLM2.5（bartowski 仓库）。
+     * 现用于 Spark（XHToken）/ Qwen3-VL（Qwen 官方仓库）等非 unsloth 条目。
      */
     private fun linksFrom(owner: String, repo: String, file: String): List<String> =
         listOf("$HF_BASE/$owner/$repo/resolve/main/$file")
 
-    /** 体积为 hf-mirror API 实测字节数换算。 */
+    /**
+     * 市场条目（2026-12-03 精简为 9 个）。
+     *
+     * 清理原则：同一能力只留**最新一代里最能打的那一支**。
+     * 下线的是被同门新一代直接取代、或对本机 Agent 场景没有价值的条目：
+     *  · Qwen2.5 1.5B/3B/7B → 已被 Qwen3 / Qwen3.5 全代取代（工具调用与中文都更强）
+     *  · Llama-3.2-3B、Phi-4-mini、Gemma-3 1B/4B → 上一代通用小模型，工具调用明显弱于 Qwen3-4B
+     *  · InternLM2.5-7B → 上一代 7B，中文工具调用被 Qwen3-8B 覆盖
+     *  · DeepSeek-R1-Distill 1.5B/7B → 蒸馏推理模型，函数调用能力弱，已由 R1-0528-Qwen3-8B 取代
+     * 保留下线的用户本地文件不受影响：本地模型页按文件扫描，不依赖本目录。
+     */
     val MODELS: List<LocalCatalogModel> = listOf(
-        // ══ 轻量级 · 3B 以下 ═════════════════════════════════════════════
-        LocalCatalogModel(
-            id = "qwen3-0.6b-q4km",
-            title = "Qwen3-0.6B · Q4_K_M（最小体积）",
-            summary = "378MB｜极轻量思考模型；响应最快、内存占用最小，适合快速问答",
-            fileName = "Qwen3-0.6B-Q4_K_M.gguf",
-            sizeMb = 378,
-            urls = links("Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf"),
-            tier = ModelTier.DRAFT,
-        ),
-        LocalCatalogModel(
-            id = "gemma-3-1b-it-q4km",
-            title = "Gemma-3-1B-it · Q4_K_M",
-            summary = "768MB｜Google 1B 指令模型；体积小、中英文基础问答够用",
-            fileName = "gemma-3-1b-it-Q4_K_M.gguf",
-            sizeMb = 768,
-            urls = links("gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf"),
-            tier = ModelTier.DRAFT,
-        ),
-        LocalCatalogModel(
-            id = "qwen2.5-1.5b-instruct-q4km",
-            title = "Qwen2.5-1.5B-Instruct · Q4_K_M",
-            summary = "940MB｜通义千问 1.5B；中文对话流畅，轻量档里中文最强的一档",
-            fileName = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
-            sizeMb = 940,
-            urls = linksFrom("bartowski", "Qwen2.5-1.5B-Instruct-GGUF", "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"),
-            tier = ModelTier.DRAFT,
-        ),
-        LocalCatalogModel(
-            id = "qwen3-1.7b-q4km",
-            title = "Qwen3-1.7B · Q4_K_M",
-            summary = "1.06GB｜1.7B 思考型小模型；轻量对话，速度与可用性兼顾",
-            fileName = "Qwen3-1.7B-Q4_K_M.gguf",
-            sizeMb = 1056,
-            urls = links("Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf"),
-            tier = ModelTier.DRAFT,
-        ),
-        LocalCatalogModel(
-            id = "deepseek-r1-1.5b-q4km",
-            title = "DeepSeek-R1-Distill-Qwen-1.5B · Q4_K_M",
-            summary = "1.07GB｜1.5B 推理蒸馏；边想边答，适合轻量推理类问题",
-            fileName = "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
-            sizeMb = 1066,
-            urls = links("DeepSeek-R1-Distill-Qwen-1.5B-GGUF", "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"),
-            tier = ModelTier.DRAFT,
-        ),
-        // ══ 主力 · 3B ~ 4B（日常 Agent 的推荐区间） ══════════════════════
-        LocalCatalogModel(
-            id = "qwen2.5-3b-instruct-q4km",
-            title = "Qwen2.5-3B-Instruct · Q4_K_M",
-            summary = "1.84GB｜通义千问 3B；主力档里最省内存，中文与指令跟随都稳",
-            fileName = "Qwen2.5-3B-Instruct-Q4_K_M.gguf",
-            sizeMb = 1840,
-            urls = linksFrom("bartowski", "Qwen2.5-3B-Instruct-GGUF", "Qwen2.5-3B-Instruct-Q4_K_M.gguf"),
-            tier = ModelTier.MAIN,
-        ),
-        LocalCatalogModel(
-            id = "llama-3.2-3b-q4km",
-            title = "Llama-3.2-3B-Instruct · Q4_K_M",
-            summary = "1.93GB｜Meta 3B 指令小模型；英文轻量通用",
-            fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
-            sizeMb = 1926,
-            urls = links("Llama-3.2-3B-Instruct-GGUF", "Llama-3.2-3B-Instruct-Q4_K_M.gguf"),
-            tier = ModelTier.MAIN,
-        ),
-        LocalCatalogModel(
-            id = "gemma-3-4b-it-q4km",
-            title = "Gemma-3-4B-it · Q4_K_M",
-            summary = "2.38GB｜Google 4B 指令模型；中英文均衡、多轮对话自然",
-            fileName = "gemma-3-4b-it-Q4_K_M.gguf",
-            sizeMb = 2375,
-            urls = links("gemma-3-4b-it-GGUF", "gemma-3-4b-it-Q4_K_M.gguf"),
-            tier = ModelTier.MAIN,
-        ),
-        LocalCatalogModel(
-            id = "phi-4-mini-q4km",
-            title = "Phi-4-mini-instruct · Q4_K_M",
-            summary = "2.38GB｜微软 3.8B；推理 / 数学见长的小钢炮",
-            fileName = "Phi-4-mini-instruct-Q4_K_M.gguf",
-            sizeMb = 2376,
-            urls = links("Phi-4-mini-instruct-GGUF", "Phi-4-mini-instruct-Q4_K_M.gguf"),
-            tier = ModelTier.MAIN,
-        ),
+        // ══ 主推 ═════════════════════════════════════════════════════
+        // 为什么置顶：本机实测 17.4 t/s（Qwen3-4B 14.6 t/s），且 5140 token 的 Agent prompt
+        // 下全注意力模型会掉到 7 t/s 量级，滑窗方案几乎不衰减 —— 端侧 Agent 的真实瓶颈是
+        // 「长 prompt + 多轮工具调用」，不是短问答的首字速度。
         LocalCatalogModel(
             id = "spark-x2.5-4b-q4km",
-            title = "Spark-X2.5-4B · Q4_K_M（推荐）",
-            summary = "2.42GB｜**Agent 专用**模型（原厂适配 Codex / Claude Code / OpenClaw " +
-                "等 harness）。滑动窗口注意力（窗口 512）让长上下文 decode 几乎不衰减 —— " +
-                "本机实测 **17.4 t/s**，比 Qwen3-4B（14.6 t/s）快 19%，且 5140 token 的 Agent " +
-                "prompt 下优势更大（全注意力模型会掉到 7 t/s 量级）。纯文本，无视觉。",
+            title = "Spark-X2.5-4B · Q4_K_M",
+            tagline = "工具调用专用 · 长上下文不减速",
+            summary = "Agent 专用模型（原厂适配 Codex / Claude Code / OpenClaw 等 harness）。" +
+                "滑动窗口注意力（窗口 512）让长上下文 decode 几乎不衰减：本机实测 17.4 t/s，" +
+                "比 Qwen3-4B 的 14.6 t/s 快约 19%；在 5140 token 的 Agent prompt 下优势更大，" +
+                "全注意力模型会掉到 7 t/s 量级。36 层、原生 1M 上下文，纯文本、无视觉。" +
+                "推荐搭配「高性能」HTP 功耗模式使用。",
             fileName = "Spark-X2.5-4B-Q4_K_M.gguf",
             sizeMb = 2480,
             urls = linksFrom("XHToken", "Spark-X2.5-4B-GGUF", "Spark-X2.5-4B-Q4_K_M.gguf") +
@@ -199,36 +142,28 @@ object LocalModelCatalog {
                 // 拼出来会是 unsloth/XHToken/... 的非法路径（实测 404）。
                 listOf("https://modelscope.cn/models/XHToken/Spark-X2.5-4B-GGUF/resolve/master/Spark-X2.5-4B-Q4_K_M.gguf"),
             tier = ModelTier.MAIN,
+            recommended = true,
         ),
+        // ══ 主力 · 3B ~ 4B（日常 Agent 的推荐区间） ══════════════════════
         LocalCatalogModel(
             id = "qwen3-4b-q4km",
             title = "Qwen3-4B · Q4_K_M",
-            summary = "2.38GB｜4B 均衡档；工具调用准确率实测 80%+，日常系统级 Agent 首选",
+            tagline = "通用均衡 · 工具调用准确率最高",
+            summary = "4B 均衡档。工具调用准确率实测 80%+，是本地 Agent 里最稳的通用选择；" +
+                "全注意力长上下文下 decode 会随 prompt 变长明显衰减（5140 token 时约 7 t/s），" +
+                "需要长 prompt 多轮任务时优先选 Spark。",
             fileName = "Qwen3-4B-Q4_K_M.gguf",
             sizeMb = 2382,
             urls = links("Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf"),
             tier = ModelTier.MAIN,
         ),
-        // Qwen3.5 系（2026-10-11 新增）：必须用 unsloth 的 **-MTP- 仓库** ——
-        // 普通仓库的 GGUF 没有 MTP 头，MTP 仓库多出一个 blk.32.nextn.* 头块
-        // （eh_proj / enorm / hnorm / shared_head_norm），正是 GenieX v0.7.0
-        // draft-mtp 投机解码实现要加载的 MTP 头（见 LocalPerfTuner）。
-        LocalCatalogModel(
-            id = "qwen3.5-4b-mtp-q4km",
-            title = "Qwen3.5-4B · Q4_K_M（MTP 投机解码）",
-            summary = "2.70GB｜Qwen3.5 混合架构（24 层 SSM 增强注意力 + 8 层标准注意力）；" +
-                "GGUF 含 MTP 头（nextn 块），GenieX v0.7.0 已内置 draft-mtp 投机解码实现，" +
-                "HTP 后端已注册 op_gated_delta_net / op_ssm_conv 算子；同代 SoC（骁龙 8 Elite）" +
-                "第三方实测 MTP 档 18.9 t/s。⚠️ 本机未实测，如遇加载失败请回报 issue",
-            fileName = "Qwen3.5-4B-Q4_K_M.gguf",
-            sizeMb = 2704,
-            urls = links("Qwen3.5-4B-MTP-GGUF", "Qwen3.5-4B-Q4_K_M.gguf"),
-            tier = ModelTier.MAIN,
-        ),
         LocalCatalogModel(
             id = "qwen3-vl-4b-instruct-q4km",
-            title = "Qwen3-VL-4B-Instruct · Q4_K_M（多模态）",
-            summary = "2.38GB + 视觉塔 0.43GB｜**能看图**：截图理解、界面识别、图片问答",
+            title = "Qwen3-VL-4B-Instruct · Q4_K_M",
+            tagline = "能看图 · 截图理解与图片问答",
+            summary = "多模态：截图理解、界面识别、图片问答，市场里唯一带视觉塔的条目。" +
+                "视觉塔是独立伴生文件（0.43GB），必须与主模型配对加载。" +
+                "注意：HTP 上带截图的请求曾出现 abort/挂死，读屏仍建议走 UI 节点树。",
             fileName = "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
             sizeMb = 2381,
             urls = linksFrom("Qwen", "Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf"),
@@ -242,90 +177,92 @@ object LocalModelCatalog {
             multimodal = true,
             tier = ModelTier.MAIN,
         ),
+        // Qwen3.5 系必须用 unsloth 的 **-MTP- 仓库** ——
+        // 普通仓库的 GGUF 没有 MTP 头，MTP 仓库多出一个 blk.32.nextn.* 头块
+        // （eh_proj / enorm / hnorm / shared_head_norm），正是 draft-mtp 投机解码要加载的 MTP 头。
+        LocalCatalogModel(
+            id = "qwen3.5-4b-mtp-q4km",
+            title = "Qwen3.5-4B · Q4_K_M（MTP）",
+            tagline = "混合架构 · 带 MTP 投机头",
+            summary = "Qwen3.5 混合架构（24 层 SSM 增强注意力 + 8 层标准注意力）。GGUF 含 MTP 头" +
+                "（nextn 块），可启用 draft-mtp 投机解码；HTP 后端已注册 op_gated_delta_net / " +
+                "op_ssm_conv 算子。同代 SoC 第三方实测 MTP 档 18.9 t/s。" +
+                "⚠️ 本机未实测，如遇加载失败请回报 issue。",
+            fileName = "Qwen3.5-4B-Q4_K_M.gguf",
+            sizeMb = 2704,
+            urls = links("Qwen3.5-4B-MTP-GGUF", "Qwen3.5-4B-Q4_K_M.gguf"),
+            tier = ModelTier.MAIN,
+        ),
+        // ══ 轻量级 · 3B 以下 ═════════════════════════════════════════════
+        LocalCatalogModel(
+            id = "qwen3-1.7b-q4km",
+            title = "Qwen3-1.7B · Q4_K_M",
+            tagline = "轻量对话 · 速度与可用性兼顾",
+            summary = "1.7B 思考型小模型；轻量对话与简单指令够用，内存占用小、响应快。" +
+                "不适合多步 GUI 任务（工具选对率明显低于 4B 档）。",
+            fileName = "Qwen3-1.7B-Q4_K_M.gguf",
+            sizeMb = 1056,
+            urls = links("Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf"),
+            tier = ModelTier.DRAFT,
+        ),
+        LocalCatalogModel(
+            id = "qwen3-0.6b-q4km",
+            title = "Qwen3-0.6B · Q4_K_M",
+            tagline = "最小体积 · 快速试用",
+            summary = "378MB 极轻量模型；响应最快、内存占用最小，适合验证链路是否跑通，" +
+                "或只做简短问答。不具备实用的工具调用能力。",
+            fileName = "Qwen3-0.6B-Q4_K_M.gguf",
+            sizeMb = 378,
+            urls = links("Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf"),
+            tier = ModelTier.DRAFT,
+        ),
         // ══ 高阶 · 4B 以上（质量优先，需 6GB 级可用内存） ══════════════════
-        LocalCatalogModel(
-            id = "deepseek-r1-7b-q4km",
-            title = "DeepSeek-R1-Distill-Qwen-7B · Q4_K_M",
-            summary = "4.36GB｜7B 推理蒸馏；推理力与速度平衡",
-            fileName = "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
-            sizeMb = 4466,
-            urls = links("DeepSeek-R1-Distill-Qwen-7B-GGUF", "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf"),
-            tier = ModelTier.FLAGSHIP,
-        ),
-        LocalCatalogModel(
-            id = "qwen2.5-7b-instruct-q4km",
-            title = "Qwen2.5-7B-Instruct · Q4_K_M",
-            summary = "4.36GB｜通义千问 7B；中文写作与指令跟随强，工具调用稳定",
-            fileName = "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-            sizeMb = 4466,
-            urls = linksFrom("bartowski", "Qwen2.5-7B-Instruct-GGUF", "Qwen2.5-7B-Instruct-Q4_K_M.gguf"),
-            tier = ModelTier.FLAGSHIP,
-        ),
-        LocalCatalogModel(
-            id = "internlm2.5-7b-chat-q4km",
-            title = "InternLM2.5-7B-Chat · Q4_K_M",
-            summary = "4.39GB｜书生·浦语 7B；长文与中文工具调用见长",
-            fileName = "internlm2_5-7b-chat-Q4_K_M.gguf",
-            sizeMb = 4494,
-            urls = linksFrom("bartowski", "internlm2_5-7b-chat-GGUF", "internlm2_5-7b-chat-Q4_K_M.gguf"),
-            tier = ModelTier.FLAGSHIP,
-        ),
-        LocalCatalogModel(
-            id = "deepseek-r1-0528-qwen3-8b-q4km",
-            title = "DeepSeek-R1-0528-Qwen3-8B · Q4_K_M",
-            summary = "4.68GB｜8B 档推理力最强的一支；复杂多步任务优先",
-            fileName = "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
-            sizeMb = 4794,
-            urls = links("DeepSeek-R1-0528-Qwen3-8B-GGUF", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf"),
-            tier = ModelTier.FLAGSHIP,
-        ),
         LocalCatalogModel(
             id = "qwen3-8b-q4km",
             title = "Qwen3-8B · Q4_K_M",
-            summary = "4.80GB｜Qwen3 8B；工具调用与中文表现稳，质量优先选它",
+            tagline = "质量优先 · 工具与中文都稳",
+            summary = "Qwen3 8B；工具调用与中文表现稳，是 8B 档最均衡的一支。" +
+                "需要约 6GB 可用内存，16GB 机型建议先清理后台再加载。",
             fileName = "Qwen3-8B-Q4_K_M.gguf",
             sizeMb = 4795,
             urls = links("Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf"),
             tier = ModelTier.FLAGSHIP,
         ),
         LocalCatalogModel(
+            id = "deepseek-r1-0528-qwen3-8b-q4km",
+            title = "DeepSeek-R1-0528-Qwen3-8B · Q4_K_M",
+            tagline = "复杂推理 · 多步任务优先",
+            summary = "8B 档推理力最强的一支；适合需要仔细推理的复杂问题与多步任务。" +
+                "思考链会让首字与总耗时显著变长，日常操作手机不建议选它。",
+            fileName = "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
+            sizeMb = 4794,
+            urls = links("DeepSeek-R1-0528-Qwen3-8B-GGUF", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf"),
+            tier = ModelTier.FLAGSHIP,
+        ),
+        LocalCatalogModel(
             id = "qwen3.5-9b-mtp-q4km",
-            title = "Qwen3.5-9B · Q4_K_M（MTP 投机解码）",
-            summary = "5.60GB｜Qwen3.5 9B 混合架构（24 层 SSM 增强注意力 + 8 层标准注意力）；" +
-                "含 MTP 头（nextn 块）可启用 draft-mtp 投机解码——同代 SoC（骁龙 8 Elite）" +
-                "第三方实测 4B 档 MTP 18.9 t/s。需约 6GB 可用内存。" +
-                "⚠️ 本机未实测，如遇加载失败请回报 issue",
+            title = "Qwen3.5-9B · Q4_K_M（MTP）",
+            tagline = "高阶混合架构 · 适合大内存机型",
+            summary = "Qwen3.5 9B 混合架构（24 层 SSM 增强注意力 + 8 层标准注意力），含 MTP 头" +
+                "（nextn 块）可启用 draft-mtp 投机解码。需约 6GB 可用内存。" +
+                "⚠️ 本机未实测，如遇加载失败请回报 issue。",
             fileName = "Qwen3.5-9B-Q4_K_M.gguf",
             sizeMb = 5597,
             urls = links("Qwen3.5-9B-MTP-GGUF", "Qwen3.5-9B-Q4_K_M.gguf"),
             tier = ModelTier.FLAGSHIP,
         ),
-        // ── 已下架条目（2026-10-04 开源整理，勿再加回）───────────────
+        // ── 已下架条目（勿再加回）──────────────────────────────────────
         // · Qwen3-30B-A3B（MoE，17.7GB）：本机实测 MoE 流式不可行——专家扫描范围不受
         //   --ubatch 控制，长 prompt 每轮触达近乎全部专家，实测 139GB 读取 / 0 token；
         //   且体积远超可用内存。MoE 引擎已从代码中移除，保留条目即虚假宣传。
         // · MiMo-V2.6-Distill-Qwen-9B：线性注意力（32 层里 24 层无 KV），而 HTP 算子白名单
         //   没有 GATED_DELTA_NET / SSM_CONV / SSM_SCAN —— **NPU 结构性接不住**，
         //   只能落 CPU（慢到不可用）。虽 KV 极省，仍不属可用模型。
-        // ── 2026-10-04 新增 6 个（均经下载链接实测 / 见下方说明）──────────
-        // 入选标准：① 标准 dense 架构（HTP 算子白名单覆盖标准 attention + MLP，
-        //   Gemma-3 的滑窗注意力亦已实测通过）；② Q4_K_M 单文件 ≤4.8GB，8B 级需 6GB 可用内存；
-        //   ③ hf-mirror 上文件真实存在（HEAD 200 / Range 206 实测）。
-        // 许可证：Qwen2.5 / InternLM2.5 为 Apache-2.0，DeepSeek-R1 蒸馏为 MIT，
-        //   Gemma-3 适用 Google Gemma 条款 —— 均只提供**下载链接**，不随本仓库分发模型权重。
-        // ── 2026-10-11 新增 Qwen3.5 系（4B/9B，均走 unsloth 的 -MTP- 仓库）──────
-        // 验证依据：① hf-mirror API 实测文件存在（4B=2,834,975,040 B /
-        //   9B=5,868,826,976 B），hf-mirror + modelscope 双源 Range 206 实测可下载；
-        //   ② 解析 GGUF 头确认 general.architecture=qwen35 且含 blk.32.nextn.*
-        //   MTP 头块（eh_proj/enorm/hnorm/shared_head_norm，普通仓库无此块）；
-        //   ③ fork（GenieX v0.7.0）libllama.so 含 qwen35 架构实现 + nextn MTP 图
-        //   （llama_model_qwen35::graph_mtp），HTP 后端（libggml-htp-v79/v81）
-        //   已注册 op_gated_delta_net / op_ssm_conv 算子——Qwen3.5 的 24 个
-        //   SSM 增强层结构性可跑（8 层标准注意力为普通 GQA，全额 NPU 卸载）。
-        // ⚠️ 诚实标注：新增条目**未逐个在本机 NPU 上做过加载实测**（每次需下载 1~5GB 才能验），
-        //   架构上与已实测通过的模型同类，但如遇加载失败请回报 issue。
+        // · Qwen2.5 全系 / Llama-3.2-3B / Phi-4-mini / Gemma-3 1B·4B / InternLM2.5-7B /
+        //   DeepSeek-R1-Distill 1.5B·7B：2026-12-03 精简下线（被同门新一代取代）。
+        // 许可证：Qwen 系 Apache-2.0，DeepSeek-R1 蒸馏 MIT，Spark Apache-2.0 ——
+        //   均只提供**下载链接**，不随本仓库分发模型权重。
     )
-
     fun find(id: String): LocalCatalogModel? = MODELS.firstOrNull { it.id == id }
 
     fun modelsDir(context: Context): File {
@@ -390,8 +327,13 @@ object LocalModelCatalog {
         val request = DownloadManager.Request(Uri.parse(model.urls.first()))
             .setTitle(model.title)
             .setDescription("微玄 · 端侧模型下载（可后台继续）")
-            // 系统自带通知与自建的汇总通知会重复，这里交给 ModelDownloadService 统一显示。
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
+            // 只在**下载完成**时让系统弹通知：下载中由市场页进度条 / 退到后台后由
+            // ModelDownloadService 统一显示，避免两条通知打架。
+            // 注意不能用 VISIBILITY_HIDDEN（值 2）——Android 14+ 起 DownloadManager 会
+            // 直接抛 "SecurityException: Invalid value for visibility: 2"，点了下载就闪退。
+            .setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_ONLY_COMPLETION,
+            )
             .setDestinationInExternalFilesDir(context, null, "$MODEL_DIR/${model.fileName}")
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
@@ -406,7 +348,9 @@ object LocalModelCatalog {
                     val req = DownloadManager.Request(Uri.parse(companionUrl))
                         .setTitle("${model.title} · 视觉塔")
                         .setDescription("微玄 · 多模态视觉塔（可后台继续）")
-                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
+                        .setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_ONLY_COMPLETION,
+                        )
                         .setDestinationInExternalFilesDir(context, null, "$MODEL_DIR/$companion")
                         .setAllowedOverMetered(true)
                         .setAllowedOverRoaming(false)
@@ -414,7 +358,9 @@ object LocalModelCatalog {
                 }.onFailure { Log.w(TAG, "视觉塔入队失败：${it.message}") }
             }
         }
-        ModelDownloadService.start(context)
+        // 2026-12-03：不再入队即弹通知。App 内由页面进度条展示，退到后台时
+        // EtaApp 的 ProcessLifecycleOwner 回调会调 ModelDownloadService.showInBackground。
+        ModelDownloadService.noteEnqueued()
         return id
     }
 
