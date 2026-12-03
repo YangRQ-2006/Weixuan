@@ -38,6 +38,8 @@ internal fun AgentChatScreen(
             onCompactContext = { onAction(AgentChatAction.CompactContext) },
             canCompactContext = state.canCompactContext,
             onModelSelected = { onAction(AgentChatAction.ModelSelected(it)) },
+            onLocalModelSelected = { onAction(AgentChatAction.LocalModelSelected(it)) },
+            onOpenModelMarket = { onAction(AgentChatAction.OpenModelMarket) },
             onSubmit = { text -> onAction(AgentChatAction.SubmitMessage(text)) },
             onStop = { onAction(AgentChatAction.StopRun) },
             onAttachImage = { uri -> onAction(AgentChatAction.ImageAttached(uri)) },

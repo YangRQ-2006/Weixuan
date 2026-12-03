@@ -265,6 +265,10 @@ object LocalModelCatalog {
     )
     fun find(id: String): LocalCatalogModel? = MODELS.firstOrNull { it.id == id }
 
+    /** 按落盘文件名反查目录条目：磁盘上可能还有用户自己导入的 gguf，查不到就返回 null。 */
+    fun findByFileName(fileName: String): LocalCatalogModel? =
+        MODELS.firstOrNull { it.fileName.equals(fileName, ignoreCase = true) }
+
     fun modelsDir(context: Context): File {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         return File(base, MODEL_DIR).apply { if (!exists()) mkdirs() }

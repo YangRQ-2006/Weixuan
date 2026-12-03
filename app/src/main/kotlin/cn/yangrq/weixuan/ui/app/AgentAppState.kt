@@ -54,6 +54,9 @@ import cn.yangrq.weixuan.data.repository.EtaBackupRepository
 import cn.yangrq.weixuan.data.repository.EtaBackupSummary
 import cn.yangrq.weixuan.data.repository.ProviderRepository
 import cn.yangrq.weixuan.data.repository.RuntimeConfigRepository
+import cn.yangrq.weixuan.data.provider.BuiltinProviders
+import cn.yangrq.weixuan.local.GenieXLocalEngine
+import cn.yangrq.weixuan.local.LocalSettings
 import cn.yangrq.weixuan.ui.model.AgentChatHomeUiState
 import cn.yangrq.weixuan.ui.model.AgentChatMessageUi
 import cn.yangrq.weixuan.ui.model.AgentMemoryUiState
@@ -800,6 +803,40 @@ internal class AgentAppState(
                 withContext(Dispatchers.Main) {
                     modelPickerState = modelPickerState.copy(isChanging = false)
                 }
+            }
+        }
+    }
+
+    /**
+     * 聊天页直接切换本地模型：写入主模型路径并让引擎换载。
+     *
+     * 为什么要在这里做而不是只改 provider/model id：本地 provider 背后只有一个
+     * 通用 modelId（服务端是单模型 llama-server），真正决定"跑哪一支"的是
+     * [LocalSettings.customModelPath]。只改 id 会出现"选中了 A 实际还在跑 B"。
+     */
+    fun switchLocalModel(path: String) {
+        if (homeState.isStreaming || modelPickerState.isChanging) return
+        if (path.isBlank() || path == LocalSettings.customModelPath) return
+        modelPickerState = modelPickerState.copy(isChanging = true)
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                LocalSettings.customModelPath = path
+                RuntimeConfigRepository.setSelectedProviderId(BuiltinProviders.LOCAL_GENIEX_ID)
+                RuntimeConfigRepository.setSelectedModelId(LOCAL_PROVIDER_MODEL_ID)
+                RuntimeConfigRepository.syncToRemotePreferences(EtaApp.serviceInstance)
+                GenieXLocalEngine.loadModel().getOrThrow()
+            }
+            val name = path.substringAfterLast('/')
+            withContext(Dispatchers.Main) {
+                modelPickerState = modelPickerState.copy(isChanging = false)
+                Toast.makeText(
+                    appContext,
+                    result.fold(
+                        onSuccess = { "已切换到 $name" },
+                        onFailure = { "切换失败：${it.message ?: "未知错误"}" },
+                    ),
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
         }
     }
@@ -2596,6 +2633,9 @@ private data class ContentMatchCacheEntry(
 )
 
 private const val EXTERNAL_ARCHIVE_CONVERSATION_PREFIX = "archive-"
+
+/** 本地 provider 内置的那条 model 记录 id（见 BuiltinProviders.LOCAL_GENIEX_ID 的 models）。 */
+private const val LOCAL_PROVIDER_MODEL_ID = "local-geniex-default"
 
 private fun String.isReadOnlyExternalArchiveConversation(): Boolean =
     startsWith(EXTERNAL_ARCHIVE_CONVERSATION_PREFIX)

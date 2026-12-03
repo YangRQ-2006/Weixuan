@@ -125,6 +125,8 @@ internal fun AgentChatInputBar(
     onRemoveFileReference: (String) -> Unit,
     onCancelMessageEdit: () -> Unit,
     modifier: Modifier = Modifier,
+    onLocalModelSelected: (String) -> Unit = {},
+    onOpenModelMarket: () -> Unit = {},
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
@@ -325,6 +327,8 @@ internal fun AgentChatInputBar(
                             popupAnchorTopPx = inputContainerTopPx,
                             popupMaxHeight = thinkingPopupMaxHeight,
                             onModelSelected = onModelSelected,
+                            onLocalModelSelected = onLocalModelSelected,
+                            onOpenModelMarket = onOpenModelMarket,
                         )
 
                         IconButton(

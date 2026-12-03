@@ -6,6 +6,9 @@ sealed interface AgentHomeAction {
     data object CompactContext : AgentHomeAction
     data class ReasoningEffortChanged(val effort: ReasoningEffort) : AgentHomeAction
     data class ModelSelected(val modelId: String) : AgentHomeAction
+    /** 在聊天页直接切换「加载哪一支本地模型」（按 .gguf 绝对路径）。 */
+    data class LocalModelSelected(val path: String) : AgentHomeAction
+    data object OpenModelMarket : AgentHomeAction
     data class SubmitMessage(val text: String) : AgentHomeAction
     data object StopRun : AgentHomeAction
     data class ImageAttached(val uri: String) : AgentHomeAction
@@ -38,6 +41,9 @@ sealed interface AgentChatAction {
     data object NavigateBack : AgentChatAction
     data class ReasoningEffortChanged(val effort: ReasoningEffort) : AgentChatAction
     data class ModelSelected(val modelId: String) : AgentChatAction
+    /** 在聊天页直接切换「加载哪一支本地模型」（按 .gguf 绝对路径）。 */
+    data class LocalModelSelected(val path: String) : AgentChatAction
+    data object OpenModelMarket : AgentChatAction
     data class SubmitMessage(val text: String) : AgentChatAction
     data object StopRun : AgentChatAction
     data object OpenBrowser : AgentChatAction

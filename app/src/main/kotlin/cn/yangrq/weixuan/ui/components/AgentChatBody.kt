@@ -161,6 +161,8 @@ internal fun AgentChatBody(
     characterName: String? = null,
     isDrawerOpen: Boolean = false,
     modifier: Modifier = Modifier,
+    onLocalModelSelected: (String) -> Unit = {},
+    onOpenModelMarket: () -> Unit = {},
 ) {
     val scrollState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -260,6 +262,8 @@ internal fun AgentChatBody(
         onRunTraceClick = onRunTraceClick,
         onOpenBrowser = onOpenBrowser,
         currentBrowserMessageId = currentBrowserMessageId,
+        onLocalModelSelected = onLocalModelSelected,
+        onOpenModelMarket = onOpenModelMarket,
         modifier = modifier,
     )
 }
@@ -306,6 +310,8 @@ private fun AgentChatScaffold(
     onOpenBrowser: () -> Unit,
     currentBrowserMessageId: String?,
     modifier: Modifier = Modifier,
+    onLocalModelSelected: (String) -> Unit = {},
+    onOpenModelMarket: () -> Unit = {},
 ) {
     val surfaceColor = MiuixTheme.colorScheme.surface
     val frostEnabled = hasMessages && LocalBlurEnabled.current && isRuntimeShaderSupported()
@@ -351,6 +357,8 @@ private fun AgentChatScaffold(
                 onAttachFilePath = onAttachFilePath,
                 onRemoveFileReference = onRemoveFileReference,
                 onCancelMessageEdit = onCancelMessageEdit,
+                onLocalModelSelected = onLocalModelSelected,
+                onOpenModelMarket = onOpenModelMarket,
             )
         },
     ) { innerPadding ->
@@ -859,6 +867,8 @@ private fun AgentChatBottomBar(
     onAttachFilePath: (String) -> Unit,
     onRemoveFileReference: (String) -> Unit,
     onCancelMessageEdit: () -> Unit,
+    onLocalModelSelected: (String) -> Unit = {},
+    onOpenModelMarket: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -945,6 +955,8 @@ private fun AgentChatBottomBar(
                 onAttachFilePath = onAttachFilePath,
                 onRemoveFileReference = onRemoveFileReference,
                 onCancelMessageEdit = onCancelMessageEdit,
+                onLocalModelSelected = onLocalModelSelected,
+                onOpenModelMarket = onOpenModelMarket,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

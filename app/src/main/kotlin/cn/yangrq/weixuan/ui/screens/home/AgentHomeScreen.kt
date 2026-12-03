@@ -41,6 +41,8 @@ internal fun AgentHomeScreen(
             onCompactContext = { onAction(AgentHomeAction.CompactContext) },
             canCompactContext = state.canCompactContext,
             onModelSelected = { onAction(AgentHomeAction.ModelSelected(it)) },
+            onLocalModelSelected = { onAction(AgentHomeAction.LocalModelSelected(it)) },
+            onOpenModelMarket = { onAction(AgentHomeAction.OpenModelMarket) },
             onSubmit = { text -> onAction(AgentHomeAction.SubmitMessage(text)) },
             onStop = { onAction(AgentHomeAction.StopRun) },
             onAttachImage = { uri -> onAction(AgentHomeAction.ImageAttached(uri)) },
