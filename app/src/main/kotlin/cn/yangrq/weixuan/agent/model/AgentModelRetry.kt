@@ -153,7 +153,8 @@ internal class AgentModelRetry(
             // 引擎自报就绪 → 直接放行（不再依赖裸 TCP 探测）
             cn.yangrq.weixuan.local.LlamaServerProcess.LoadState.READY -> return
             cn.yangrq.weixuan.local.LlamaServerProcess.LoadState.LOADING -> Unit
-            // 本进程没在管本地模型（未启用 / 已被系统杀掉）→ 维持旧行为，交给原有错误处理
+            // 本进程没在管本地模型（未启用 / 已被空闲守卫卸载）→ 先判定模型是否真的存在，
+            // 存在就补加载并等待，只有确实没有模型时才提示去下载。
             else -> {
                 // ★ 首启引导（2026-10-05）：IDLE 且模型目录里一个 gguf 都没有 = 用户刚装好 App、
                 // 还没下载任何模型（首次启动的必经状态）。旧行为是把请求打到并不存在的服务上，
@@ -198,9 +199,17 @@ internal class AgentModelRetry(
                     )
                 }
                 // 模型文件存在、但引擎是 IDLE（例如熄屏/退后台后被空闲守卫卸载）：
-                // 不再误报“没有下载模型”，交给请求重试/手动重新加载处理。
-                android.util.Log.i("AgentModelRetry", "本地模型文件存在，引擎 IDLE，放行请求")
-                return
+                // 旧实现直接放行，请求必然打在空端口上，只能在重试里空转成「模型连接中断」。
+                // 现在补一次后台加载，并落到下面的等待循环等它就绪。
+                android.util.Log.i("AgentModelRetry", "本地模型文件存在，引擎 IDLE，补发一次加载并等待就绪")
+                if (!cn.yangrq.weixuan.local.GenieXLocalEngine.ensureLoadedInBackground("request_idle")) {
+                    throw AgentModelFailure(
+                        code = "LOCAL_ENGINE_UNINITIALIZED",
+                        retryable = true,
+                        message = "本地引擎尚未初始化完成，正在等待宿主启动；请稍后重发。",
+                        recoveryAllowed = true,
+                    )
+                }
             }
         }
 

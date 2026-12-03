@@ -25,9 +25,10 @@ class AgentModelRetryTest {
         val failure = assertThrows(AgentModelFailure::class.java) {
             complete(retry, provider { _, _ -> calls++; throw SocketTimeoutException("timeout") })
         }
-        assertEquals(4, calls)
-        assertEquals(listOf(2_000L, 4_000L, 8_000L), delays)
-        assertTrue(failure.message.orEmpty().contains("已重试 3 次"))
+        // 2026-10-11 起引擎崩溃重启需要更长的退避窗口：5 次重试、封顶 10s（累计 34s）。
+        assertEquals(6, calls)
+        assertEquals(listOf(2_000L, 4_000L, 8_000L, 10_000L, 10_000L), delays)
+        assertTrue(failure.message.orEmpty().contains("已重试 5 次"))
         delays.clear()
         calls = 0
         val result = complete(retry, provider { _, _ ->

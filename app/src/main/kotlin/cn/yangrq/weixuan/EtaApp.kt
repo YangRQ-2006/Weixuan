@@ -29,6 +29,7 @@ import cn.yangrq.weixuan.local.GenieXLocalEngine
 import cn.yangrq.weixuan.local.LocalEngineIdleGuard
 import cn.yangrq.weixuan.local.LocalServerHost
 import cn.yangrq.weixuan.local.LocalSettings
+import cn.yangrq.weixuan.local.ModelDownloadService
 import cn.yangrq.weixuan.ui.app.PredictiveBackController
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
@@ -84,11 +85,25 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 LocalEngineIdleGuard.setAppVisible(true)
+                // 回到前台：下载进度改由页面内的进度条展示，收掉通知栏那条。
+                ModelDownloadService.hideInForeground()
+                // 前台预热（2026-12-03）：退后台被守卫卸载、或进程刚起还没加载时，
+                // 回到前台的这一刻就开始读模型，让「打开 → 打字 → 发送」这几秒与加载并行，
+                // 而不是等第一条消息触发、串行等 13–15 秒。
+                // 条件：用户没关自动加载、且确实配置了模型文件；ensure 内部幂等，热态下是空操作。
+                if (LocalSettings.autoLoad && LocalSettings.customModelPath.isNotBlank()) {
+                    runCatching { GenieXLocalEngine.ensureLoadedInBackground("app_start") }
+                        .onFailure { Log.w("EtaApp", "前台预热失败：${it.message}") }
+                }
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 LocalEngineIdleGuard.setAppVisible(false)
                 LocalEngineIdleGuard.maybeUnload("app_stop")
+                // 退出微玄：若有模型在下载，此时才在通知栏显示进度条。
+                // 必须同步调（不在协程里让出主线程），才能命中「从可见转入后台」的
+                // 前台服务启动豁免；服务内部会以 DownloadManager 为准自行收摊。
+                ModelDownloadService.showInBackground(this@EtaApp)
             }
         })
 

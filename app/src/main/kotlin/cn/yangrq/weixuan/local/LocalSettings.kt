@@ -301,6 +301,15 @@ object LocalSettings {
     fun internalModelsDirOrNull(): java.io.File? = appCtx?.let { internalModelsDir(it) }
 
     /**
+     * 缓存的 Application Context（[init] 时写入）。
+     *
+     * 给拿不到 Context 的调用点用：**自建 llama.cpp 模式下
+     * `GenieXLocalEngine.initialize()` 不会被调用**（EtaApp 在该分支直接 return），
+     * 引擎的 `appContext` 因此是空的；补加载需要 Context 才能起 llama-server 子进程。
+     */
+    fun appContextOrNull(): Context? = appCtx
+
+    /**
      * Context-free 外部模型目录（App 专属外部存储 `Android/data/<pkg>/files/models`）。
      * 只读探测用，不创建目录；尚未初始化时返回 null。
      */

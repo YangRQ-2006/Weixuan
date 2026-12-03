@@ -78,6 +78,40 @@ object GenieXLocalEngine : LocalChatEngine {
 
     override fun currentModelName(): String = loadedKey.ifBlank { LocalSettings.modelName }
 
+    /** 加载串行化：启动 autoLoad、请求兜底、UI 手动点击可能同时触发。 */
+    private val loadMutex = Mutex()
+
+    @Volatile
+    private var loadJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * 请求路径兜底（2026-12-03）：引擎未加载（被空闲守卫卸载 / 从未加载）时，在后台补一次加载。
+     *
+     * **为什么必须放在请求路径上**：`loadModel()` 此前只有两个入口——启动 autoLoad 与 UI 按钮。
+     * 熄屏 / 退后台被 [LocalEngineIdleGuard] 条件卸载之后，没有任何代码会把模型拉回来：
+     * 下一次请求打在空端口上，只能在 2/4/8/10/10 秒的重试里空转成「模型连接中断」。
+     *
+     * @return true 表示已经就绪、已发起加载或已有加载在跑（调用方可以等待）；
+     *         false 表示引擎尚未初始化，无法自行加载。
+     */
+    fun ensureLoadedInBackground(reason: String): Boolean {
+        // 自建模式不经过 initialize()（EtaApp 在该分支直接 return），appContext 为空；
+        // 用 LocalSettings 缓存的 Application Context 兜底。
+        if (appContext == null) appContext = LocalSettings.appContextOrNull()
+        if (appContext == null) {
+            Log.w(TAG, "跳过补加载（$reason）：引擎尚未初始化（pid=${android.os.Process.myPid()}）")
+            return false
+        }
+        if (isReady || _state.value.status == LocalEngineStatus.LOADING) return true
+        if (loadJob?.isActive == true) return true
+        Log.i(TAG, "引擎空闲，后台补一次加载（$reason）")
+        loadJob = scope.launch {
+            runCatching { loadModel() }
+                .onFailure { Log.w(TAG, "后台补加载失败（$reason）：${it.message}") }
+        }
+        return true
+    }
+
     // ---------------------------------------------------------------- 初始化
 
     override suspend fun initialize(context: Context): Result<Unit> {
@@ -187,7 +221,13 @@ object GenieXLocalEngine : LocalChatEngine {
     @Volatile
     private var lastLoadFailureAt: Long = 0
 
-    override suspend fun loadModel(name: String?): Result<Unit> {
+    override suspend fun loadModel(name: String?): Result<Unit> = loadMutex.withLock {
+        // 幂等：并发调用时后到者直接复用已加载结果，不要重启 llama-server。
+        if (isReady) return@withLock Result.success(Unit)
+        loadModelSerialized(name)
+    }
+
+    private suspend fun loadModelSerialized(name: String?): Result<Unit> {
         val context = appContext ?: return Result.failure(IllegalStateException("引擎未初始化"))
         // 自建 llama.cpp runtime 模式（2026-09-25）：直接启动 llama-server 子进程（内置内存预检，
         // 不可承载的模型会被安全拒绝而非拖垮系统）。
