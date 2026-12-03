@@ -153,13 +153,48 @@ enum class LocalBackend(
             "$nativeDir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/dsp/cdsp"
 
         /**
+         * 包内 `libcdsprpc.so` 的改名副本。
+         *
+         * 2026-12-03：`jniLibs` 全面排除了 `libcdsprpc.so`（QNN 出图侧要求设备自带版本，
+         * 包内副本会让 QNN `deviceCreate` 报 0x36b1）。但 ggml-hexagon 在 **llama-server 子进程**
+         * 里按 soname `dlopen("libcdsprpc.so")`，而子进程的 linker namespace 明确拒绝
+         * `/vendor/lib64`（实测：`... is not accessible for the namespace "(default)"`），
+         * 只能加载 APK 里自带的副本。
+         *
+         * 折中：包内保留一份改名副本（不会按 soname 被 QNN 进程误加载），启动子进程前
+         * 复制成 `libcdsprpc.so` 到私有目录，并把该目录加入 LD_LIBRARY_PATH。
+         */
+        const val CDSP_PACKED = "libcdsprpc_hex.so"
+
+        /** 子进程专用的 `libcdsprpc.so` 目录；包内副本缺失时返回 null。 */
+        fun ensureCdspShim(context: Context, nativeDir: String): String? {
+            val packed = File(nativeDir, CDSP_PACKED)
+            if (!packed.exists()) return null
+            val dir = File(context.filesDir, "native-shim")
+            val target = File(dir, "libcdsprpc.so")
+            if (target.length() != packed.length()) {
+                runCatching {
+                    dir.mkdirs()
+                    packed.copyTo(target, overwrite = true)
+                }
+            }
+            return if (target.length() == packed.length()) dir.absolutePath else null
+        }
+
+        /** LD_LIBRARY_PATH：包内目录优先，其次 cdsprpc 垫片目录。 */
+        fun libraryPath(nativeDir: String, context: Context?): String {
+            val shim = context?.let { ensureCdspShim(it, nativeDir) }
+            return if (shim != null) "$nativeDir:$shim" else nativeDir
+        }
+
+        /**
          * 为本口味组装与**真实启动完全同源**的环境变量。
          *
          * 探测与启动共用这一个函数，避免出现"探测说能用、启动却起不来"的错配。
          */
-        private fun envFor(backend: LocalBackend, nativeDir: String): Map<String, String> {
+        private fun envFor(backend: LocalBackend, nativeDir: String, context: Context?): Map<String, String> {
             val env = linkedMapOf(
-                "LD_LIBRARY_PATH" to nativeDir,
+                "LD_LIBRARY_PATH" to libraryPath(nativeDir, context),
                 "ADSP_LIBRARY_PATH" to adspLibraryPath(nativeDir),
                 "DSP_LIBRARY_PATH" to nativeDir,
             )
@@ -186,7 +221,7 @@ enum class LocalBackend(
             if (!bin.exists()) return emptySet()
             val names = try {
                 val pb = ProcessBuilder(bin.absolutePath, "--list-devices").redirectErrorStream(true)
-                envFor(backend, nativeDir).forEach { (k, v) -> pb.environment()[k] = v }
+                envFor(backend, nativeDir, context).forEach { (k, v) -> pb.environment()[k] = v }
                 val proc = pb.start()
                 // 有界等待：最重的 libggml-vulkan-adreno.so 有 44MB，dlopen + Vulkan 实例初始化需要时间；
                 // 但任何后端卡死都不能拖住调用方。

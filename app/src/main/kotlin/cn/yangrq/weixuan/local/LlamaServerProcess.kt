@@ -226,11 +226,31 @@ object LlamaServerProcess {
     private fun threadCount(): Int =
         (Runtime.getRuntime().availableProcessors() / 2).coerceIn(4, 8)
 
+    /**
+     * 串行化「拉起进程」这件事。
+     *
+     * 2026-12-03：实测 App 冷启动会出现**两个调用方相隔 200~300 ms 同时 start**（前台预热
+     * `EtaApp.onStart` 与启动时的自动加载路径各来一次），两者都在 `isRunning()` 为 false 时
+     * 通过检查 → 两个 llama-server 抢同一个端口，后一个 `couldn't bind HTTP server socket`
+     * 退出，前一个独扛 2.6 GB 权重加载还被另一个进程的 repack 抢内存/CPU，最终双双超时。
+     * 这里加进程级互斥：后到的调用方阻塞等待，前一个就绪后直接命中 `isRunning()` 分支返回。
+     */
+    private val startLock = Any()
+
     fun start(
         context: Context,
         modelPath: String,
         port: Int,
         contextSize: Int = LocalMemoryModel.DEFAULT_CTX_CAP,
+    ): Boolean = synchronized(startLock) {
+        startExclusive(context, modelPath, port, contextSize)
+    }
+
+    private fun startExclusive(
+        context: Context,
+        modelPath: String,
+        port: Int,
+        contextSize: Int,
     ): Boolean {
         if (isRunning()) {
             loadState = LoadState.READY
@@ -498,7 +518,12 @@ object LlamaServerProcess {
             val pb = ProcessBuilder(cmd).redirectErrorStream(true)
             // ── 环境变量：全部按口味派生（2026-10-02 重构）─────────────────────────
             // 交叉编译产物无 RPATH：显式指定依赖库搜索路径（nativeLibraryDir 内含全部依赖 .so）
-            pb.environment()["LD_LIBRARY_PATH"] = nativeDir
+            // 交叉编译产物无 RPATH：显式指定依赖库搜索路径（nativeLibraryDir 内含全部依赖 .so）。
+            // 2026-12-03：ggml-hexagon 在子进程里按 soname dlopen `libcdsprpc.so`，而子进程的
+            // linker namespace **不允许** 访问 /vendor/lib64（实测报 not accessible），只能加载
+            // APK 自带副本。包内副本已改名为 `libcdsprpc_hex.so`（避免 QNN 进程按 soname 误加载），
+            // 由 LocalBackend.ensureCdspShim 复制成 `libcdsprpc.so` 放到私有目录再加进搜索路径。
+            pb.environment()["LD_LIBRARY_PATH"] = LocalBackend.libraryPath(nativeDir, context)
             // HTP(NPU) 的 DSP 端库搜索路径（Qualcomm 标准变量——缺它 HTP session 打不开：
             // "HTP0 failed to open session ... libggml-htp-v81.so not found"）。
             // 2026-10-02：补上 vendor 侧标准目录兜底（PocketOrca-LLM 的策略），
@@ -910,16 +935,41 @@ object LlamaServerProcess {
 
     private val lastProbeError = java.util.concurrent.atomic.AtomicReference("")
 
-    private fun probe(port: Int): Boolean = runCatching {
-        val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection)
-        conn.connectTimeout = 800
-        conn.readTimeout = 800
-        val code = conn.responseCode
-        conn.disconnect()
-        if (code != 200) lastProbeError.set("HTTP $code")
-        code == 200
-    }.getOrElse {
-        lastProbeError.set("${it.javaClass.simpleName}: ${it.message}")
-        false
+    /**
+     * 就绪探测（2026-12-03 改为裸 Socket）。
+     *
+     * 旧实现用 [HttpURLConnection] 访问 `/health`，实测出现过「llama-server 已打印
+     * model loaded + listening，探测连续 90 秒全失败 → 判成就绪超时」的假阴性；
+     * 同一时刻宿主机 `curl` 该端口返回 200，说明问题在客户端这一侧（连接复用/代理/DNS 策略）。
+     * 这里手写一行 HTTP 请求，只关心状态码，避免任何连接池与代理介入。
+     */
+    private fun probe(port: Int): Boolean {
+        val socket = java.net.Socket()
+        return try {
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 500)
+            socket.soTimeout = 800
+            socket.getOutputStream().apply {
+                write(
+                    ("GET /health HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:$port\r\n" +
+                        "Connection: close\r\n\r\n").toByteArray()
+                )
+                flush()
+            }
+            val statusLine = socket.getInputStream().bufferedReader().readLine().orEmpty()
+            // 形如 "HTTP/1.1 200 OK"；加载中 llama-server 会返回 503。
+            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+            if (code == 200) {
+                true
+            } else {
+                lastProbeError.set(statusLine.ifBlank { "空响应" })
+                false
+            }
+        } catch (error: Exception) {
+            lastProbeError.set("${error.javaClass.simpleName}: ${error.message}")
+            false
+        } finally {
+            runCatching { socket.close() }
+        }
     }
 }
