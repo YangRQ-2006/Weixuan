@@ -22,6 +22,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object AgentModelClient {
+
+    /** 诊断用：本进程只打印一次实际下发的工具清单（排查「模型不知道有出图工具」）。 */
+    private val toolsDebugOnce = java.util.concurrent.atomic.AtomicBoolean(false)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
@@ -155,6 +158,16 @@ internal object AgentModelClient {
             )
             for (index in 0 until additionalTools.length()) {
                 tools.put(additionalTools.opt(index))
+            }
+            if (toolsDebugOnce.compareAndSet(false, true)) {
+                val names = (0 until tools.length()).mapNotNull {
+                    tools.optJSONObject(it)?.optJSONObject("function")?.optString("name")
+                }
+                android.util.Log.i(
+                    "WeiXuan",
+                    "工具集 ${tools.length()} 个，含出图=${names.contains("generate_image")}：" +
+                        names.joinToString(","),
+                )
             }
             return tools
         }

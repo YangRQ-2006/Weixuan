@@ -50,6 +50,10 @@ sealed interface AppRoute : NavKey {
     @Serializable
     data object AppearanceSettings : AppRoute
 
+    /** 生图二级设置页：清晰度（超分倍率）与画幅比例（2026-12-03）。 */
+    @Serializable
+    data object ImageGenSettings : AppRoute
+
     @Serializable
     data object DataBackup : AppRoute
 

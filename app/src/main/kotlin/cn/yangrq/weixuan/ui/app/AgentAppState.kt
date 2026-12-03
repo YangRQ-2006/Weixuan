@@ -1623,6 +1623,9 @@ internal class AgentAppState(
 
     private val stopRequestedRunIds = mutableSetOf<String>()
 
+    /** 本次 run 里生图工具落盘的文件路径，RunFinished 时挂到助手消息上做预览。 */
+    private val generatedImagesByRun = mutableMapOf<String, MutableList<String>>()
+
     fun stopCurrentRun() {
         val runId = currentRunId ?: return
         if (!stopRequestedRunIds.add(runId)) return
@@ -2131,6 +2134,11 @@ internal class AgentAppState(
             }
 
             is AgentEvent.ToolFinished -> {
+                // 生图落盘路径先按 run 暂存，等本轮文本收尾后再挂到助手消息上做预览，
+                // 避免图片粘在上一条助手消息里。
+                event.imagePath?.let { path ->
+                    generatedImagesByRun.getOrPut(runId) { mutableListOf() }.add(path)
+                }
                 updateRunTrace(runId) { messages ->
                     runMessageProjector.finishTool(runId, event, messages)
                 }
@@ -2190,9 +2198,11 @@ internal class AgentAppState(
             }
 
             is AgentEvent.RunFinished -> {
+                val images = generatedImagesByRun.remove(runId).orEmpty()
                 updateRunTrace(runId) { messages ->
                     val finalizedThinking = runMessageProjector.finalizeThinking(runId, messages)
-                    runMessageProjector.finalizeText(runId, finalizedThinking)
+                    val finalizedText = runMessageProjector.finalizeText(runId, finalizedThinking)
+                    runMessageProjector.appendGeneratedImages(runId, images, finalizedText)
                 }
             }
 

@@ -73,8 +73,15 @@ internal object AgentToolDiscovery {
         "网页" to setOf("browser_use", "open_uri"),
         "技能" to setOf("skills_list", "skills_read", "skills_list_curated"),
         "记忆" to setOf("memory_get", "memory_write"),
-        "图片" to setOf("read_image", "search_media", "search_qq_chat_images", "search_wechat_chat_images"),
-        "照片" to setOf("search_media", "read_image"),
+        "图片" to setOf("generate_image", "read_image", "search_media", "search_qq_chat_images", "search_wechat_chat_images"),
+        "照片" to setOf("generate_image", "search_media", "read_image"),
+        // 出图是「创造」而不是「查找」，中文口语几乎不会说 generate_image，必须显式映射。
+        "生图" to setOf("generate_image"),
+        "画图" to setOf("generate_image"),
+        "绘图" to setOf("generate_image"),
+        "插画" to setOf("generate_image"),
+        "壁纸" to setOf("generate_image"),
+        "配图" to setOf("generate_image"),
         "位置" to setOf("get_current_location", "search_saved_places"),
         "导航" to setOf("get_current_location", "open_uri"),
         "联系人" to setOf("search_contacts"),
@@ -121,6 +128,10 @@ internal object AgentToolDiscovery {
         "long_press_element",
         "swipe",
         "terminal",
+        // 2026-12-03：端侧出图是明确的产品能力（模型市场已有生图分区），
+        // 4B 在发现模式下不会自己想到去 find_tools 找"画图"，导致直接回复"我无法生成"。
+        // 常驻一份 schema（约 200 token）比多一次往返更划算。
+        "generate_image",
     )
 
     fun isEnabled(): Boolean = Prefs.isEnabled(Prefs.Keys.AGENT_TOOL_DISCOVERY)

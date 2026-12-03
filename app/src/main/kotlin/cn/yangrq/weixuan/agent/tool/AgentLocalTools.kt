@@ -32,6 +32,7 @@ import cn.yangrq.weixuan.agent.skill.GitHubSkillInspection
 import cn.yangrq.weixuan.agent.skill.GitHubSkillRepository
 import cn.yangrq.weixuan.agent.skill.GitHubSkillSourceException
 import cn.yangrq.weixuan.local.ImageGenerationEngine
+import cn.yangrq.weixuan.local.NpuImageEngine
 import cn.yangrq.weixuan.agent.skill.PublicGitHubSkillSource
 import cn.yangrq.weixuan.agent.terminal.AlpineEnvironmentPaths
 import cn.yangrq.weixuan.agent.terminal.DetachedTaskSupervisor
@@ -1442,6 +1443,7 @@ internal class AgentLocalTools(
     // ---- 本地图像生成（GPU / Vulkan 后端）──────────────────────────────
 
     private val imageGenEngine by lazy { ImageGenerationEngine(context) }
+    private val npuImageEngine by lazy { NpuImageEngine(context) }
 
     private sealed interface ImageOutcome {
         data class Success(val png: ByteArray) : ImageOutcome
@@ -1466,6 +1468,53 @@ internal class AgentLocalTools(
             return errorResult("INVALID_ARGUMENTS", "prompt 不能为空")
         }
 
+        // 后端选择：显式指定优先；auto 时优先 NPU（更快、不占 GPU、发热低），
+        // NPU 权重缺失则回落到 GPU（stable-diffusion.cpp + Vulkan）。
+        val wantBackend = args.optString("backend", "auto").lowercase()
+        val useNpu = when (wantBackend) {
+            "npu" -> true
+            "gpu" -> false
+            else -> NpuImageEngine.isAvailable(context)
+        }
+
+        val cfg = ImageGenerationEngine.GenConfig(
+            prompt = prompt,
+            negativePrompt = args.optString("negative_prompt", "").ifBlank { null },
+            width = args.optInt("width", 512),
+            height = args.optInt("height", 512),
+            steps = args.optInt("steps", 20).coerceIn(4, 30),
+            cfgScale = args.optDouble("cfg_scale", 7.0).toFloat().coerceIn(1f, 20f),
+            seed = args.optLong("seed", -1L),
+        )
+        // 提示词必须留痕：出图内容与模型自述不一致时，只能靠这条日志区分
+        // 「模型传错 prompt」还是「引擎画错」。
+        android.util.Log.i(
+            "WeiXuanImage",
+            "generate_image prompt=\"$prompt\" neg=\"${cfg.negativePrompt.orEmpty()}\" " +
+                "steps=${cfg.steps} cfg=${cfg.cfgScale} backend=$wantBackend",
+        )
+        if (prompt.any { it.code in 0x4E00..0x9FFF }) {
+            // CLIP 词表是英文 BPE，中文会被切成 <|unk|>，条件几乎失效 —— 画面只能靠随机先验。
+            android.util.Log.w("WeiXuanImage", "prompt 含中文，CLIP 无法编码，出图会与描述不符")
+        }
+
+        // 输出倍率：NPU 的基础出图固定 512（context 是固定 shape），更高的清晰度靠
+        // 出图后的 Real-ESRGAN x4 超分补齐——不是把 latent 拉大，也不是重转 768 的 UNet。
+        // 模型没显式给 upscale 时用设置页的默认值（设置 → 生图 → 清晰度）。
+        val upscale = if (args.has("upscale")) {
+            args.optInt("upscale", 1).let { if (it in intArrayOf(2, 4)) it else 1 }
+        } else {
+            cn.yangrq.weixuan.local.LocalSettings.imageUpscale
+        }
+        // 画幅比例同理：显式优先，否则用设置默认值。
+        val ratio = args.optString("ratio", "").ifBlank {
+            cn.yangrq.weixuan.local.LocalSettings.imageRatio
+        }
+
+        if (useNpu) {
+            return generateImageOnNpu(cfg, upscale, ratio, t0Of = SystemClock.elapsedRealtime())
+        }
+
         // 模型发现：<外部 App 专属目录>/models/sd/ 下最大的模型文件
         // sd.cpp 支持 .gguf / .safetensors / .ckpt / .pth / .pt
         val modelDir = ImageGenerationEngine.modelDir(context)
@@ -1478,16 +1527,6 @@ internal class AgentLocalTools(
                 "尚未下载图像模型。请把 SD1.5 模型（.gguf 或 .safetensors）放到 ${modelDir.absolutePath}",
             )
         }
-
-        val cfg = ImageGenerationEngine.GenConfig(
-            prompt = prompt,
-            negativePrompt = args.optString("negative_prompt", "").ifBlank { null },
-            width = args.optInt("width", 512),
-            height = args.optInt("height", 512),
-            steps = args.optInt("steps", 20).coerceIn(4, 30),
-            cfgScale = args.optDouble("cfg_scale", 7.0).toFloat().coerceIn(1f, 20f),
-            seed = args.optLong("seed", -1L),
-        )
 
         val t0 = SystemClock.elapsedRealtime()
         val outcome: ImageOutcome = runBlocking {
@@ -1508,15 +1547,104 @@ internal class AgentLocalTools(
             is ImageOutcome.Success -> {
                 val dir = File(context.filesDir, "images").also { it.mkdirs() }
                 val out = File(dir, "img-${System.currentTimeMillis()}.png")
-                out.writeBytes(outcome.png)
+                val png = cropPngToRatio(outcome.png, ratio)
+                out.writeBytes(png)
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size, opts)
                 val seconds = (SystemClock.elapsedRealtime() - t0) / 1000f
                 JSONObject()
                     .put("ok", true)
                     .put("path", out.absolutePath)
-                    .put("width", cfg.width)
-                    .put("height", cfg.height)
+                    .put("width", opts.outWidth)
+                    .put("height", opts.outHeight)
+                    .put("ratio", ratio)
                     .put("seconds", "%.1f".format(seconds))
-                    .put("note", "图像已保存，LLM 服务已恢复。可用 read_image 查看该图。")
+                    .put("note", "图像已保存并展示在聊天里，LLM 服务已恢复。")
+                    .toString()
+            }
+        }
+    }
+
+    /** GPU 路线的画幅裁切（NPU 路线在引擎里裁，这里只需处理已编码的 PNG）。 */
+    private fun cropPngToRatio(png: ByteArray, ratio: String): ByteArray {
+        if (ratio == "1:1") return png
+        val parts = ratio.split(':')
+        val rw = parts.getOrNull(0)?.trim()?.toFloatOrNull() ?: return png
+        val rh = parts.getOrNull(1)?.trim()?.toFloatOrNull() ?: return png
+        if (rw <= 0f || rh <= 0f) return png
+        return runCatching {
+            val src = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) ?: return png
+            val target = rw / rh
+            val current = src.width.toFloat() / src.height
+            if (kotlin.math.abs(current - target) < 0.01f) return png
+            val cropped = if (current > target) {
+                val w = (src.height * target).toInt().coerceAtMost(src.width)
+                android.graphics.Bitmap.createBitmap(src, (src.width - w) / 2, 0, w, src.height)
+            } else {
+                val h = (src.width / target).toInt().coerceAtMost(src.height)
+                android.graphics.Bitmap.createBitmap(src, 0, (src.height - h) / 2, src.width, h)
+            }
+            java.io.ByteArrayOutputStream(png.size).also { buffer ->
+                cropped.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, buffer)
+            }.toByteArray().also {
+                if (cropped !== src) cropped.recycle()
+                src.recycle()
+            }
+        }.getOrDefault(png)
+    }
+
+    /**
+     * NPU（QNN HTP）出图。流程与 GPU 路线一致：停 LLM → 加载 context → 出图 → 恢复 LLM。
+     * 三个 context 常驻约 2.1GB；开了超分再加载 104MB 的 ESRGAN x4。
+     *
+     * @param upscale 1=512 原生、2=1024、4=2048（后两者需要 esrgan.bin，缺了自动退回 512）
+     */
+    private fun generateImageOnNpu(
+        cfg: ImageGenerationEngine.GenConfig,
+        upscale: Int,
+        ratio: String,
+        t0Of: Long,
+    ): String {
+        val engine = npuImageEngine
+        var lastStep = 0
+        engine.onProgress = { done, total -> lastStep = done * 100 / total.coerceAtLeast(1) }
+        val outcome: ImageOutcome = runBlocking {
+            val err = engine.prepare()
+            if (err != null) {
+                ImageOutcome.Failure(err)
+            } else {
+                val png = engine.generate(cfg, upscale, ratio)
+                if (png == null) ImageOutcome.Failure("NPU 生成失败（详见日志 tag WeiXuanNPU）")
+                else ImageOutcome.Success(png)
+            }
+        }
+        runBlocking { engine.release(restoreLlama = true) }
+
+        return when (outcome) {
+            is ImageOutcome.Failure -> errorResult("IMAGE_ERROR", outcome.reason)
+            is ImageOutcome.Success -> {
+                val dir = File(context.filesDir, "images").also { it.mkdirs() }
+                val out = File(dir, "img-${System.currentTimeMillis()}.png")
+                out.writeBytes(outcome.png)
+                // 真实边长从 PNG 头里读：超分可能因缺模型退回 512，别把请求值当结果回报
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(outcome.png, 0, outcome.png.size, opts)
+                val seconds = (SystemClock.elapsedRealtime() - t0Of) / 1000f
+                JSONObject()
+                    .put("ok", true)
+                    .put("path", out.absolutePath)
+                    .put("backend", "npu")
+                    .put("width", opts.outWidth)
+                    .put("height", opts.outHeight)
+                    .put("ratio", ratio)
+                    .put("prompt", cfg.prompt)
+                    .put("seconds", "%.1f".format(seconds))
+                    .put(
+                        "note",
+                        "Hexagon NPU 本地生成（${opts.outWidth}×${opts.outHeight}，比例 $ratio，" +
+                            "提示词：${cfg.prompt.take(120)}）。图片已展示在聊天里；" +
+                            "描述画面时请以实际提示词为准，不要臆测没写进 prompt 的元素。",
+                    )
                     .toString()
             }
         }

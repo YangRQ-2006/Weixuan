@@ -91,6 +91,33 @@ object LocalSettings {
         }
     }
 
+    // ── 端侧生图（2026-12-03）───────────────────────────────────────────────
+    // 只做「默认值」：模型调用 generate_image 未显式指定时套用，显式参数永远优先。
+    const val KEY_IMAGE_UPSCALE = "image_upscale"
+    const val KEY_IMAGE_RATIO = "image_ratio"
+    const val DEFAULT_IMAGE_UPSCALE = 2
+    const val DEFAULT_IMAGE_RATIO = "1:1"
+
+    /** 出图清晰度倍率：1=512²、2=1024²、4=2048²（2/4 走 Real-ESRGAN 超分）。 */
+    var imageUpscale: Int
+        get() = p.getInt(KEY_IMAGE_UPSCALE, DEFAULT_IMAGE_UPSCALE)
+            .takeIf { it in intArrayOf(1, 2, 4) } ?: DEFAULT_IMAGE_UPSCALE
+        set(value) = p.edit().putInt(
+            KEY_IMAGE_UPSCALE,
+            if (value in intArrayOf(1, 2, 4)) value else DEFAULT_IMAGE_UPSCALE,
+        ).apply()
+
+    /** 画幅比例：先按 512² 出图，超分后居中裁切到目标比例（不重转 UNet 形状）。 */
+    var imageRatio: String
+        get() = p.getString(KEY_IMAGE_RATIO, DEFAULT_IMAGE_RATIO)
+            .takeIf { it in SUPPORTED_IMAGE_RATIOS } ?: DEFAULT_IMAGE_RATIO
+        set(value) = p.edit().putString(
+            KEY_IMAGE_RATIO,
+            if (value in SUPPORTED_IMAGE_RATIOS) value else DEFAULT_IMAGE_RATIO,
+        ).apply()
+
+    val SUPPORTED_IMAGE_RATIOS = listOf("1:1", "4:3", "3:4", "16:9", "9:16")
+
     private val p: SharedPreferences
         get() = prefs ?: error("LocalSettings 尚未初始化，请先调用 LocalSettings.init(context)")
 

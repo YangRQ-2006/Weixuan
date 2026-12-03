@@ -210,6 +210,8 @@ internal object AgentConversationStore {
                         sortIndex = sortIndex,
                         type = TYPE_ASSISTANT,
                         content = content,
+                        // 生图预览要能跨重启恢复：助手消息也复用 imagesJson 存文件路径。
+                        imagesJson = images.toJsonArrayString(),
                         renderMarkdown = renderMarkdown,
                         contextTokens = usage?.contextTokens,
                         inputTokens = usage?.inputTokens,
@@ -279,6 +281,7 @@ internal object AgentConversationStore {
                 content = content,
                 isStreaming = false,
                 renderMarkdown = renderMarkdown ?: true,
+                images = imagesJson.toStringList(),
                 usage = TokenUsageUi(
                     contextTokens = contextTokens,
                     inputTokens = inputTokens,

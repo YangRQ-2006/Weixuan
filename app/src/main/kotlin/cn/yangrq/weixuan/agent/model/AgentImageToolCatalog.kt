@@ -16,11 +16,13 @@ internal object AgentImageToolCatalog {
         tools.put(
             AgentToolSchema.function(
                 name = "generate_image",
-                description = "Generate an image locally on the device GPU (Adreno Vulkan). " +
-                    "Expensive: takes several to tens of seconds and temporarily suspends the " +
-                    "conversation model to free memory (restored before this tool returns). " +
+                description = "在本机端侧生成图片（生成图片 / 画图 / 生图 / 插画 / 壁纸 / 配图）。" +
+                    "Generate an image locally on the device (Hexagon NPU when NPU weights " +
+                    "are installed, otherwise Adreno Vulkan). " +
+                    "Expensive: tens of seconds, and it temporarily suspends the conversation model " +
+                    "to free memory (restored before this tool returns). " +
                     "Use only when the user explicitly asks for an image/illustration/picture, " +
-                    "not for thumbnails, icons, or decoration. Returns the saved PNG path.",
+                    "not for thumbnails, icons, or decoration. Returns the saved PNG path and its size.",
                 parameters = JSONObject()
                     .put("type", "object")
                     .put(
@@ -32,7 +34,12 @@ internal object AgentImageToolCatalog {
                                     .put("type", "string")
                                     .put("minLength", 1)
                                     .put("maxLength", 1000)
-                                    .put("description", "Image description. Be specific: subject, style, lighting, composition."),
+                                    .put("description", "Image description. Be specific: subject, style, lighting, composition. " +
+                                        "MUST be written in ENGLISH — the on-device CLIP text encoder only " +
+                                        "understands English, so a Chinese prompt is silently dropped and the " +
+                                        "picture will not match what you describe. Translate the user's Chinese " +
+                                        "request into a concise English prompt yourself, then call this tool " +
+                                        "with the English text."),
                             )
                             .put(
                                 "negative_prompt",
@@ -42,18 +49,32 @@ internal object AgentImageToolCatalog {
                                     .put("description", "Optional things to avoid (e.g. blurry, watermark, extra fingers)."),
                             )
                             .put(
-                                "width",
+                                "upscale",
                                 JSONObject()
                                     .put("type", "integer")
-                                    .put("enum", JSONArray().put(512).put(768))
-                                    .put("description", "Image width in pixels; default 512."),
+                                    .put("enum", JSONArray().put(1).put(2).put(4))
+                                    .put(
+                                        "description",
+                                        "Output resolution multiplier. 1 = 512x512 (fastest), " +
+                                            "2 = 1024x1024, 4 = 2048x2048. 2 and 4 run a local " +
+                                            "Real-ESRGAN pass on the NPU and add a few seconds; " +
+                                            "omit it to use the user's setting (设置 → 生图 → 清晰度). " +
+                                            "Pass 4 only when the user explicitly asks for " +
+                                            "high-resolution / wallpaper / print.",
+                                    ),
                             )
                             .put(
-                                "height",
+                                "ratio",
                                 JSONObject()
-                                    .put("type", "integer")
-                                    .put("enum", JSONArray().put(512).put(768))
-                                    .put("description", "Image height in pixels; default 512."),
+                                    .put("type", "string")
+                                    .put("enum", JSONArray().put("1:1").put("4:3").put("3:4").put("16:9").put("9:16"))
+                                    .put(
+                                        "description",
+                                        "Aspect ratio of the saved image, e.g. 16:9 for wallpaper or " +
+                                            "9:16 for a phone lock screen. The frame is center-cropped " +
+                                            "after upscaling. Omit it to use the user's setting " +
+                                            "(设置 → 生图 → 图片比例).",
+                                    ),
                             )
                             .put(
                                 "steps",

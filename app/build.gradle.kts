@@ -101,8 +101,12 @@ android {
         // 0.0.5：本轮主题为「本地模型链路修复与 Spark 适配」——下载进度与通知栏、
         //   思考开关双通道、HTP 功耗模式、n-gram 投机参数修正、后台引擎按条件卸载、
         //   工具描述句子边界截断（关键工具保留全文）。
-        versionCode = 5
-        versionName = "0.0.5"
+        // 0.0.6：本轮主题为「端侧生图」——模型市场新增生图分区、Stable Diffusion 1.5
+        //   跑在 Hexagon NPU 上（UNet/TE/VAE 三个 context）、Real-ESRGAN x4 超分补齐
+        //   1024/2048 清晰度、出图比例裁切、聊天内图片预览与全屏保存、
+        //   设置 → 器量 → 生图（清晰度/比例），并修掉 SD1.5 的 DDIM 采样误差。
+        versionCode = 6
+        versionName = "0.0.6"
 
         // GenieX 本地推理 SDK 仅提供 arm64-v8a 原生库，同时收敛 APK 体积。
         ndk {
@@ -157,6 +161,11 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libeta_pty.so")
+            // libcdsprpc.so 是 FastRPC 的 DSP 通信库：设备 /vendor/lib64 自带且已列入
+            // public.libraries.txt，App 可直接用。若把 AAR 里的副本打进 APK，它会因缺少
+            // libhidlbase 等 HIDL 依赖在 App 的 linker 命名空间里加载失败
+            // （Transport layer setup failed: 14001 → QNN deviceCreate 0x36b1）。
+            excludes += "**/libcdsprpc.so"
         }
         resources {
             // 合并 Xposed 模块声明，避免 release 裁剪后模块入口失效

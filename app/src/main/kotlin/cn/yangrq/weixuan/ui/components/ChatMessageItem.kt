@@ -1,6 +1,9 @@
 package cn.yangrq.weixuan.ui.components
 
+import android.content.ContentValues
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -24,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,8 +39,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
@@ -73,6 +79,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -93,6 +100,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.File
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.takeOrElse
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -177,6 +187,143 @@ import cn.yangrq.weixuan.ui.design.morph.XuanMorphIcon
 internal fun rememberDataUrlBitmap(dataUrl: String) = remember(dataUrl) {
     decodeDataUrlBitmap(dataUrl)
 }
+
+/** 读本地图片文件做预览，按最长边 1280 采样，避免 2048 原图吃满内存。 */
+@Composable
+private fun rememberFilePathBitmap(path: String): ImageBitmap? = remember(path) {
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) sample *= 2
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.asImageBitmap()
+    }.getOrNull()
+}
+
+/**
+ * 生图全屏预览（2026-12-03）：
+ * 点背景任意处返回；左下角显示真实像素与文件体积，右下角保存到相册。
+ * 全屏按原图（长边 2048 以内）解码，不再二次采样。
+ */
+@Composable
+private fun FullScreenImageViewer(path: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val bitmap = remember(path) {
+        runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+    }
+    val meta = remember(path) {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        val bytes = runCatching { File(path).length() }.getOrDefault(0L)
+        val mb = bytes / 1024f / 1024f
+        "${opts.outWidth}×${opts.outHeight} · ${"%.1f".format(mb)} MB"
+    }
+    var saveState by remember(path) { mutableStateOf<SaveState>(SaveState.Idle) }
+    LaunchedEffect(saveState) {
+        if (saveState != SaveState.Idle) {
+            kotlinx.coroutines.delay(1_600)
+            saveState = SaveState.Idle
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        ) {
+            bitmap?.let {
+                Image(
+                    bitmap = it,
+                    contentDescription = "生成图片全屏预览",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 16.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            Text(
+                text = meta,
+                style = MiuixTheme.textStyles.footnote1,
+                color = Color.White.copy(alpha = 0.82f),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 20.dp, bottom = 28.dp),
+            )
+            Text(
+                text = when (saveState) {
+                    SaveState.Idle -> "保存"
+                    SaveState.Saving -> "保存中…"
+                    SaveState.Saved -> "已保存到相册"
+                    SaveState.Failed -> "保存失败"
+                },
+                style = MiuixTheme.textStyles.body2,
+                color = when (saveState) {
+                    SaveState.Saved -> Color(0xFF7CD992)
+                    SaveState.Failed -> Color(0xFFFF8A8A)
+                    else -> Color.White
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(enabled = saveState == SaveState.Idle) {
+                        saveState = SaveState.Saving
+                        saveState = if (saveGeneratedImageToGallery(context, path)) {
+                            SaveState.Saved
+                        } else {
+                            SaveState.Failed
+                        }
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+private enum class SaveState { Idle, Saving, Saved, Failed }
+
+/** 把出图写进系统相册：Q 以上走 MediaStore 的 Pictures/微玄，不需要存储权限。 */
+private fun saveGeneratedImageToGallery(context: android.content.Context, path: String): Boolean =
+    runCatching {
+        val file = File(path)
+        if (!file.isFile) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_PICTURES}/微玄")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                ?: return false
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_PICTURES,
+            )
+            val target = File(dir, "微玄").also { it.mkdirs() }
+            file.copyTo(File(target, file.name), overwrite = true)
+            true
+        }
+    }.getOrDefault(false)
 
 private fun decodeDataUrlBitmap(dataUrl: String): ImageBitmap? {
     val base64 = dataUrl.substringAfter("base64,", "")
@@ -875,6 +1022,34 @@ private fun AgentMessageBlock(
                         color = MiuixTheme.colorScheme.onSurface,
                     )
                 }
+            }
+        }
+
+        // 生图预览：工具落盘的文件路径直接读盘渲染（不走 data URL，避免把几 MB PNG 编进消息）。
+        if (message.images.isNotEmpty()) {
+            var viewerPath by remember(message.id) { mutableStateOf<String?>(null) }
+            Column(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                message.images.forEach { path ->
+                    val preview = rememberFilePathBitmap(path)
+                    if (preview != null) {
+                        Image(
+                            bitmap = preview,
+                            contentDescription = "生成图片，点击全屏预览",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 420.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { viewerPath = path },
+                            contentScale = ContentScale.FillWidth,
+                        )
+                    }
+                }
+            }
+            viewerPath?.let { path ->
+                FullScreenImageViewer(path = path, onDismiss = { viewerPath = null })
             }
         }
 

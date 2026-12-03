@@ -419,6 +419,34 @@ internal class AgentRunMessageProjector(
         thinkingStartedAt.keys.removeAll { it.startsWith("$runId-thinking-") }
     }
 
+    /**
+     * 生图预览（2026-12-03）：把本轮落盘的图片挂到最后一条助手消息上；
+     * 没有助手文本时补一条只有图片的消息，避免用户只看到路径。
+     */
+    fun appendGeneratedImages(
+        runId: String,
+        paths: List<String>,
+        messages: List<AgentChatMessageUi>,
+    ): List<AgentChatMessageUi> {
+        if (paths.isEmpty()) return messages
+        val targetIndex = messages.indexOfLast { it is AgentMessageUi }
+        if (targetIndex < 0) {
+            return messages + AgentMessageUi(
+                id = "$runId-images",
+                content = "",
+                renderMarkdown = false,
+                images = paths,
+            )
+        }
+        return messages.mapIndexed { index, message ->
+            if (index == targetIndex && message is AgentMessageUi) {
+                message.copy(images = message.images + paths)
+            } else {
+                message
+            }
+        }
+    }
+
     private fun ThinkingMessageUi.finished(authoritativeContent: String? = null): ThinkingMessageUi =
         copy(
             content = authoritativeContent ?: content,

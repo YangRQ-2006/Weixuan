@@ -54,6 +54,11 @@ data class AgentMessageUi(
     val characterEditable: Boolean = false,
     val candidateCount: Int = 1,
     val selectedCandidate: Int = 0,
+    /**
+     * 本轮由工具落地到本机的图片绝对路径（生图预览用，2026-12-03）。
+     * 与 [UserMessageUi.images] 的 data URL 不同，这里是文件路径，直接读盘渲染。
+     */
+    val images: List<String> = emptyList(),
 ) : AgentChatMessageUi
 
 enum class SystemNoticeCode(val wireValue: String) {

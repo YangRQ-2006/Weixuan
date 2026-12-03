@@ -482,8 +482,17 @@ internal class AgentLoop(
                 imageCount = result.images.size,
                 imageBytes = result.images.sumOf { it.bytes },
                 success = traceFormatter.isSuccessResult(result),
+                imagePath = generatedImagePath(toolCall.name, result),
             )
         )
+    }
+
+    /** 生图工具落盘路径：只给 UI 预览，不进模型上下文。 */
+    private fun generatedImagePath(name: String, result: AgentModelClient.ToolResult): String? {
+        if (name != "generate_image") return null
+        return runCatching {
+            org.json.JSONObject(result.content).optString("path").ifBlank { null }
+        }.getOrNull()
     }
 
     private fun appendToolImages(

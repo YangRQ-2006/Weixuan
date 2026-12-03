@@ -37,6 +37,8 @@ internal object AgentToolRequirements {
             "character_memory_get", "character_memory_write",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated",
             "skills_inspect_github", "skills_install_from_github",
+            // 端侧出图（NPU/Vulkan）：不依赖 Root / 无障碍，权重在 App 私有目录。
+            "generate_image",
         )
         register(
             RootRequirement.PARTIAL,

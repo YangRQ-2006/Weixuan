@@ -52,3 +52,12 @@ google-services.json
 # —— 构建产物与本地缓存（勿入库）——
 dist/release/
 __pycache__/
+# 0.0.6 发布前的临时产物（勿入库）
+/app/src/main/jni/qnn/build/
+*.idsig
+/p1.png
+/p1s.png
+/prefs_eta*.xml
+/dumpenv.sh
+/helpspec.sh
+/model-list-new.kt

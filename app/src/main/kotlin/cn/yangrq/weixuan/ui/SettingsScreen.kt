@@ -294,6 +294,20 @@ private fun SettingsPageContent(
                         },
                         onClick = { onNavigate(AppRoute.Characters) },
                     )
+
+                    // 生图属于「扩展」而不是模型提供商：模型列表在模型市场，
+                    // 这里只放出图参数（清晰度/比例）。行内不再挂摘要，与同组其它行一致。
+                    EtaPreferenceDivider()
+                    EtaArrowPreference(
+                        title = "生图",
+                        startAction = {
+                            EtaPreferenceIcon(
+                                glyph = XuanGlyphType.Image,
+                                tint = EtaPreferenceColors.Orange,
+                            )
+                        },
+                        onClick = { onNavigate(AppRoute.ImageGenSettings) },
+                    )
                 }
             }
 
@@ -824,3 +838,4 @@ private fun isAgentAccessibilityEnabled(context: Context): Boolean {
     ).orEmpty()
     return enabledServices.split(':').any { it.equals(expected, ignoreCase = true) }
 }
+

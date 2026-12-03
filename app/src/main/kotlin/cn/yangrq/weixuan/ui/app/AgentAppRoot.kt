@@ -615,6 +615,9 @@ fun AgentAppRoot(
             entry<AppRoute.AppearanceSettings>(swipeDismiss = swipeDismiss) {
                 AppearanceSettingsScreen(onBack = ::popRoute)
             }
+            entry<AppRoute.ImageGenSettings>(swipeDismiss = swipeDismiss) {
+                cn.yangrq.weixuan.ui.ImageGenSettingsScreen(onBack = ::popRoute)
+            }
             entry<AppRoute.DataBackup>(swipeDismiss = swipeDismiss) {
                 DataBackupScreen(
                     context = context,

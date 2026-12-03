@@ -195,6 +195,11 @@ internal sealed interface AgentEvent {
         val imageBytes: Int,
         /** 可选：旧版本 Runtime 不发送，消费端缺省时回退到摘要文本判断。 */
         val success: Boolean? = null,
+        /**
+         * 可选：生图类工具落盘后的绝对路径（2026-12-03）。
+         * 只用于 UI 预览，不进模型上下文；非生图工具为 null。
+         */
+        val imagePath: String? = null,
     ) : AgentEvent {
         override fun toLogLine(): String =
             "tool_finished round=$round, name=${name.toSafeLogToken()}, " +
