@@ -239,6 +239,15 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit) {
                     },
                 )
                 EtaPreferenceDivider(hasLeading = false)
+                EtaSwitchPreference(
+                    title = stringResource(R.string.appearance_code_wrap),
+                    summary = stringResource(R.string.appearance_code_wrap_summary),
+                    checked = appearance.codeBlockWrap,
+                    onCheckedChange = { enabled ->
+                        update { current -> current.copy(codeBlockWrap = enabled) }
+                    },
+                )
+                EtaPreferenceDivider(hasLeading = false)
                 EtaArrowPreference(
                     title = stringResource(R.string.appearance_interface_scale),
                     summary = stringResource(R.string.appearance_interface_scale_summary),

@@ -17,6 +17,8 @@ data class AppearanceSettings(
     val topBarBlurStyle: AppearanceTopBarBlurStyle = AppearanceTopBarBlurStyle.GAUSSIAN,
     val swipeDismissEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
+    /** 长代码行折行显示；关闭后恢复横向滚动。 */
+    val codeBlockWrap: Boolean = true,
     val interfaceScale: Float = DEFAULT_INTERFACE_SCALE,
 ) {
     fun normalized(): AppearanceSettings = copy(

@@ -154,6 +154,8 @@
   <string name="appearance_pure_black_summary">Use a pure black background in dark mode</string>
   <string name="appearance_blur">Blur effects</string>
   <string name="appearance_blur_summary">Enable blur on top bars, the chat input surface, and similar areas</string>
+  <string name="appearance_code_wrap">Wrap long code lines</string>
+  <string name="appearance_code_wrap_summary">Long lines wrap instead of scrolling sideways</string>
   <string name="appearance_blur_style">Top bar blur style</string>
   <string name="appearance_blur_style_gaussian">Gaussian</string>
   <string name="appearance_blur_style_progressive">Progressive</string>

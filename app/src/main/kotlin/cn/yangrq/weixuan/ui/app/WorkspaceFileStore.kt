@@ -34,6 +34,14 @@ internal class WorkspaceFileStore(context: Context) {
         AgentFileReferenceGateway.importDocumentUri(appContext, uri) is AgentFileReferenceGateway.Resolution.Success
     }
 
+    /** 读取工作区内的文本文件用于预览；超过 [maxBytes] 直接拒绝，避免把大文件读进内存。 */
+    suspend fun readText(path: String, maxBytes: Long = 2L * 1024 * 1024): String = withContext(Dispatchers.IO) {
+        val source = resolve(path)
+        check(source.isFile) { "WORKSPACE_NOT_FILE" }
+        check(source.length() <= maxBytes) { "WORKSPACE_FILE_TOO_LARGE" }
+        source.readText(Charsets.UTF_8)
+    }
+
     suspend fun exportFile(path: String, destination: Uri) = withContext(Dispatchers.IO) {
         val source = resolve(path)
         check(source.isFile) { "WORKSPACE_NOT_FILE" }

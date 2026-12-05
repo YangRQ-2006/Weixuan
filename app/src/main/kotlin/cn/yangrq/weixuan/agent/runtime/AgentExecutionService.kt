@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import cn.yangrq.weixuan.R
+import cn.yangrq.weixuan.agent.notification.HyperIslandProtocol
 import cn.yangrq.weixuan.core.AndroidAgentLogger
 import cn.yangrq.weixuan.core.safeLogType
 import cn.yangrq.weixuan.local.LocalEngineIdleGuard
@@ -27,6 +28,19 @@ internal class AgentExecutionService : Service() {
     private val owner = ownerSequence.incrementAndGet()
     private var foregroundActive = false
     @Volatile private var startRejected = false
+
+    /**
+     * 任务运行期间每 10 秒刷新一次通知，让状态栏/实时活动里的内存读数保持新鲜。
+     * 空闲且非保活时自动停表，不做无意义轮询。
+     */
+    private val memoryTicker = object : Runnable {
+        override fun run() {
+            if (instance !== this@AgentExecutionService) return
+            if (!serverKeepAlive && leases.count() == 0) return
+            refreshNotification()
+            mainHandler.postDelayed(this, MEMORY_REFRESH_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -78,6 +92,7 @@ internal class AgentExecutionService : Service() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        mainHandler.removeCallbacks(memoryTicker)
         // 销毁时同样收回本服务拥有的任务。回收在独立有界工作线程上完成，不阻塞 Main。
         stopQueue.close(leases.drainOwner(owner))
         // 服务被回收：若不在服务器保活模式，顺手判断一次是否该卸引擎（guard 内部还会查服务器模式与租约）。
@@ -101,6 +116,38 @@ internal class AgentExecutionService : Service() {
             stopSelf()
         } else {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        }
+        syncIsland()
+        scheduleMemoryTick()
+    }
+
+    /**
+     * 同步小米超级岛：岛只有「图标 + 标题 + 右侧一个数字」的可视宽度，所以主位给任务数，
+     * 内存这类细节放展开区。广播由模块在 SystemUI 进程代发（见 HyperIslandBridge）。
+     */
+    private fun syncIsland() {
+        val running = leases.count()
+        when {
+            running > 0 -> HyperIslandProtocol.publish(
+                this,
+                title = "微玄执行中",
+                content = "$running 个任务 · ${memoryLine()}",
+                rightText = "$running 任务",
+            )
+            serverKeepAlive -> HyperIslandProtocol.publish(
+                this,
+                title = "推理服务器",
+                content = "本地私有 AI · ${memoryLine()}",
+                rightText = "运行中",
+            )
+            else -> HyperIslandProtocol.dismiss(this)
+        }
+    }
+
+    private fun scheduleMemoryTick() {
+        mainHandler.removeCallbacks(memoryTicker)
+        if (serverKeepAlive || leases.count() > 0) {
+            mainHandler.postDelayed(memoryTicker, MEMORY_REFRESH_MS)
         }
     }
 
@@ -130,6 +177,7 @@ internal class AgentExecutionService : Service() {
             return builder
                 .setContentTitle("微玄推理服务器运行中")
                 .setContentText("$host:$port · 数据不出设备（本地私有 AI）")
+                .setSubText(memoryLine())
                 .addAction(
                     Notification.Action.Builder(null, "停止服务器保活", stop).build(),
                 )
@@ -142,13 +190,23 @@ internal class AgentExecutionService : Service() {
         return builder
             .setContentTitle(getString(R.string.execution_title))
             .setContentText(getString(R.string.execution_summary, leases.count()))
+            .setSubText(memoryLine())
+            // PROGRESS 类别让部分 ROM 把通知收进状态胶囊/实时活动，而不是普通消息流。
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setProgress(0, 0, true)
             .addAction(Notification.Action.Builder(null, getString(R.string.execution_stop), stop).build())
             .build()
+    }
+
+    private fun memoryLine(): String {
+        val memory = ProcessMemory.snapshot(this)
+        return "内存 ${memory.pssMb} MB · 可用 ${memory.availableMb}/${memory.totalMb} MB"
     }
 
     companion object {
         private const val CHANNEL = "eta_execution"
         private const val NOTIFICATION_ID = 1107
+        private const val MEMORY_REFRESH_MS = 10_000L
         private const val ACTION_STOP = "cn.yangrq.weixuan.action.STOP_USER_EXECUTION"
 
         /** 服务器保活模式的动作（由 [cn.yangrq.weixuan.local.LocalServerKeepAlive] 发出）。 */

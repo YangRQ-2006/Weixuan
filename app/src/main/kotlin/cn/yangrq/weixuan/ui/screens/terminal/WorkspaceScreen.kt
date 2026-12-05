@@ -34,6 +34,7 @@ import cn.yangrq.weixuan.ui.components.EtaPreferenceGroup
 import cn.yangrq.weixuan.ui.components.EtaPreferenceGroupTitle
 import cn.yangrq.weixuan.ui.components.EtaPreferenceIcon
 import cn.yangrq.weixuan.ui.components.ListEmptyState
+import cn.yangrq.weixuan.ui.components.MarkdownFilePreviewDialog
 import cn.yangrq.weixuan.ui.components.MiuixScaffoldPage
 import cn.yangrq.weixuan.ui.design.XuanGlyphType
 import kotlinx.coroutines.CancellationException
@@ -51,6 +52,7 @@ internal fun WorkspaceScreen(onBack: () -> Unit) {
     var revision by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
     var publicAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     val accessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         publicAccess = Environment.isExternalStorageManager()
@@ -175,7 +177,24 @@ internal fun WorkspaceScreen(onBack: () -> Unit) {
                     },
                     enabled = !busy,
                     onClick = {
-                        if (entry.directory) path = entry.path else {
+                        if (entry.directory) {
+                            path = entry.path
+                        } else if (entry.name.endsWith(".md", ignoreCase = true) ||
+                            entry.name.endsWith(".markdown", ignoreCase = true)
+                        ) {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    preview = entry.name to store.readText(entry.path)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    message = context.getString(R.string.capability_workspace_failed)
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        } else {
                             pendingExport = entry.path
                             exportLauncher.launch(entry.name)
                         }
@@ -183,5 +202,12 @@ internal fun WorkspaceScreen(onBack: () -> Unit) {
                 )
             }
         }
+    }
+    preview?.let { (name, text) ->
+        MarkdownFilePreviewDialog(
+            fileName = name,
+            content = text,
+            onDismiss = { preview = null },
+        )
     }
 }

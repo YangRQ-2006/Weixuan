@@ -164,6 +164,11 @@
             </intent-filter>
         </service>
 
+        <!-- 仅用于真机验证超级岛链路（adb 触发），不参与业务流程。 -->
+        <receiver
+            android:name=".agent.notification.IslandTestReceiver"
+            android:exported="true" />
+
         <provider
             android:name=".agent.accessibility.AgentAccessibilityHealthProvider"
             android:authorities="cn.yangrq.weixuan.accessibility.health"

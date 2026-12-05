@@ -32,6 +32,9 @@ internal object SystemUiHooks {
         val logger = hooks.logger
         return hooks.install {
             systemUiClassLoader = classLoader
+            // 与 OCR hook 相互独立：HyperOS 上没有 OplusOcrScreenBusiness，桥接仍须注册。
+            HyperIslandBridge.install(hooks, classLoader)
+            HyperIslandFocusUnlock.install(hooks, classLoader)
             val businessClass = HookSupport.findClassOrNull(classLoader, ModuleConfig.OCR_BUSINESS_CLASS)
             val onLongPressedMethod = businessClass?.let {
                 HookSupport.findMethod(it, "onLongPressed")

@@ -51,6 +51,7 @@ internal fun AgentChatScreen(
             onEditMessage = { id -> onAction(AgentChatAction.EditMessage(id)) },
             onCancelMessageEdit = { onAction(AgentChatAction.CancelMessageEdit) },
             onDeleteMessage = { id -> onAction(AgentChatAction.DeleteMessage(id)) },
+            onToggleTaskItem = { id, offset -> onAction(AgentChatAction.ToggleTaskItem(id, offset)) },
             onRegenerateMessage = { id -> onAction(AgentChatAction.RegenerateMessage(id)) },
             onSelectReplyCandidate = { id, index -> onAction(AgentChatAction.SelectReplyCandidate(id, index)) },
             onSuggestionClick = { prompt ->

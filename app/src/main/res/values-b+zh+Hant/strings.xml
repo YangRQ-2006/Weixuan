@@ -151,6 +151,8 @@
   <string name="appearance_pure_black">純黑背景</string>
   <string name="appearance_pure_black_summary">深色模式下使用純黑背景</string>
   <string name="appearance_blur">模糊效果</string>
+  <string name="appearance_code_wrap">程式碼區塊自動折行</string>
+  <string name="appearance_code_wrap_summary">長行折行顯示，不再橫向捲動</string>
   <string name="appearance_blur_summary">啟用頂部列、聊天輸入區等表面的模糊效果</string>
   <string name="appearance_blur_style">頂部列模糊樣式</string>
   <string name="appearance_blur_style_gaussian">高斯</string>

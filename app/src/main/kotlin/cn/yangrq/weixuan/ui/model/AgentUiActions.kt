@@ -22,6 +22,8 @@ sealed interface AgentHomeAction {
     data class DeleteMessage(val id: String) : AgentHomeAction
     data class RegenerateMessage(val id: String) : AgentHomeAction
     data class SelectReplyCandidate(val id: String, val index: Int) : AgentHomeAction
+    /** 勾选/取消消息里的 GFM 待办项；offset 为复选框所在行的字符偏移。 */
+    data class ToggleTaskItem(val id: String, val offset: Int) : AgentHomeAction
     data object OpenTools : AgentHomeAction
     data object OpenSkills : AgentHomeAction
     data object OpenPermissions : AgentHomeAction
@@ -58,6 +60,8 @@ sealed interface AgentChatAction {
     data class DeleteMessage(val id: String) : AgentChatAction
     data class RegenerateMessage(val id: String) : AgentChatAction
     data class SelectReplyCandidate(val id: String, val index: Int) : AgentChatAction
+    /** 勾选/取消消息里的 GFM 待办项；offset 为复选框所在行的字符偏移。 */
+    data class ToggleTaskItem(val id: String, val offset: Int) : AgentChatAction
 }
 
 sealed interface AgentToolsAction {

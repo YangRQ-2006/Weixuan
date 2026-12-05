@@ -319,6 +319,8 @@ fun AgentAppRoot(
                                 is AgentHomeAction.FilePathAttached -> agentState.attachFilePath(action.path)
                                 is AgentHomeAction.RemoveFileReference ->
                                     agentState.removePendingFileReference(action.id)
+                                is AgentHomeAction.ToggleTaskItem ->
+                                    agentState.toggleTaskItem(action.id, action.offset)
                                 is AgentHomeAction.EditMessage -> agentState.beginMessageEdit(action.id)
                                 AgentHomeAction.CancelMessageEdit -> agentState.cancelMessageEdit()
                                 is AgentHomeAction.DeleteMessage -> {
@@ -374,6 +376,8 @@ fun AgentAppRoot(
                                 is AgentChatAction.FilePathAttached -> agentState.attachFilePath(action.path)
                                 is AgentChatAction.RemoveFileReference ->
                                     agentState.removePendingFileReference(action.id)
+                                is AgentChatAction.ToggleTaskItem ->
+                                    agentState.toggleTaskItem(action.id, action.offset)
                                 is AgentChatAction.EditMessage -> agentState.beginMessageEdit(action.id)
                                 AgentChatAction.CancelMessageEdit -> agentState.cancelMessageEdit()
                                 is AgentChatAction.DeleteMessage -> {

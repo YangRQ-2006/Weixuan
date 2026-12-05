@@ -1204,6 +1204,55 @@ internal class AgentAppState(
         persistConversations()
     }
 
+    /**
+     * 勾选/取消消息正文里的 GFM 待办项。
+     *
+     * 只重写复选框所在行，其余内容（含代码块缩进）原样保留；[sourceOffset] 由解析树里的
+     * CHECK_BOX 节点给出，指向 `- [ ]` 这一行的任意位置。
+     * 同步更新 history/journal，避免下一轮模型看到的还是旧勾选状态。
+     */
+    fun toggleTaskItem(messageId: String, sourceOffset: Int) {
+        if (homeState.isStreaming || homeState.messageEdit != null || homeState.roleplay != null) return
+        val conversationId = selectedConversationId ?: return
+        val message = homeState.messages.filterIsInstance<AgentMessageUi>()
+            .firstOrNull { it.id == messageId } ?: return
+        val content = message.content
+        if (sourceOffset !in 0..content.length) return
+        val lineStart = if (sourceOffset == 0) {
+            0
+        } else {
+            content.lastIndexOf('\n', sourceOffset - 1).let { if (it < 0) 0 else it + 1 }
+        }
+        val lineEnd = content.indexOf('\n', sourceOffset).let { if (it < 0) content.length else it }
+        val line = content.substring(lineStart, lineEnd)
+        val marker = TASK_MARKER_REGEX.find(line) ?: return
+        val checked = marker.groupValues[2] != " "
+        val replacement = marker.groupValues[1] + if (checked) "[ ]" else "[x]"
+        val newLine = line.replaceRange(marker.range, replacement)
+        val newContent = content.replaceRange(lineStart, lineEnd, newLine)
+        if (newContent == content) return
+
+        updateConversation(
+            conversationId,
+            homeState.copy(
+                messages = homeState.messages.map { item ->
+                    if (item is AgentMessageUi && item.id == messageId) {
+                        item.copy(content = newContent)
+                    } else {
+                        item
+                    }
+                },
+                history = homeState.history.map { item ->
+                    if (item.messageId == messageId) item.copy(content = newContent) else item
+                },
+                journal = homeState.journal.map { item ->
+                    if (item.messageId == messageId) item.copy(content = newContent) else item
+                },
+            ),
+        )
+        persistConversations()
+    }
+
     fun regenerateMessage(messageId: String) {
         if (homeState.isStreaming || homeState.messageEdit != null) return
         val conversationId = selectedConversationId ?: return
@@ -2943,3 +2992,6 @@ private fun hasAppListAccess(context: Context): Boolean {
         false
     }
 }
+
+/** GFM 待办前缀：缩进 + 列表标记 + 空格占位。 */
+private val TASK_MARKER_REGEX = Regex("^(\\s*[-*+]\\s+)\\[([ xX])]")

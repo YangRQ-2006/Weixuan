@@ -1,6 +1,7 @@
 package cn.yangrq.weixuan.ui.components
 
 import android.content.ContentValues
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
@@ -59,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,7 +80,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
@@ -138,6 +142,7 @@ import cn.yangrq.weixuan.agent.browser.AgentBrowserSession
 import cn.yangrq.weixuan.agent.browser.BrowserSessionSnapshot
 import cn.yangrq.weixuan.agent.model.AgentFileReferencePromptCodec
 import cn.yangrq.weixuan.agent.overlay.toolDisplayName
+import cn.yangrq.weixuan.agent.voice.EtaSpeechHost
 import cn.yangrq.weixuan.ui.model.AgentChatMessageUi
 import cn.yangrq.weixuan.ui.model.AgentMessageUi
 import cn.yangrq.weixuan.ui.model.RunTraceMessageUi
@@ -177,6 +182,8 @@ import top.yukonga.miuix.kmp.basic.rememberTooltipState
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import cn.yangrq.weixuan.ui.app.LocalAppearanceSettings
+import cn.yangrq.weixuan.ui.markdown.LatexBitmapRenderer
 import cn.yangrq.weixuan.ui.design.XuanMotion
 import cn.yangrq.weixuan.ui.design.XuanGlyph
 import cn.yangrq.weixuan.ui.design.XuanGlyphType
@@ -408,6 +415,7 @@ internal fun ChatMessageItem(
     onDeleteMessage: (String) -> Unit = {},
     onRegenerateMessage: (String) -> Unit = {},
     onSelectReplyCandidate: (String, Int) -> Unit = { _, _ -> },
+    onToggleTaskItem: (String, Int) -> Unit = { _, _ -> },
 ) {
     when (message) {
         is UserMessageUi -> UserMessageBubble(
@@ -430,6 +438,7 @@ internal fun ChatMessageItem(
             onRegenerate = { onRegenerateMessage(message.id) },
             onEdit = { onEditMessage(message.id) },
             onSelectCandidate = { onSelectReplyCandidate(message.id, it) },
+            onToggleTaskItem = onToggleTaskItem,
             modifier = modifier,
         )
         is SystemNoticeMessageUi -> if (message.code == SystemNoticeCode.ContextCompaction) {
@@ -952,11 +961,15 @@ private fun AgentMessageBlock(
     onRegenerate: () -> Unit,
     onEdit: () -> Unit = {},
     onSelectCandidate: (Int) -> Unit = {},
+    onToggleTaskItem: (String, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     var copied by remember(message.id) { mutableStateOf(false) }
+    // 进程级单例，只在组合期取一次句柄；引擎本身在首次朗读时才初始化。
+    val speechOutput = EtaSpeechHost.of(LocalContext.current)
+    val speaking = speechOutput.speakingId == message.id
     val keepStreamingMarkdown = remember(message.id) { message.isStreaming }
     var streamingRevealComplete by remember(message.id) {
         mutableStateOf(!keepStreamingMarkdown)
@@ -1002,6 +1015,8 @@ private fun AgentMessageBlock(
                     content = message.content,
                     isStreaming = message.isStreaming,
                     onRevealCompleteChange = { streamingRevealComplete = it },
+                    messageId = message.id,
+                    onToggleTask = onToggleTaskItem.takeIf { !message.isStreaming },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1010,6 +1025,8 @@ private fun AgentMessageBlock(
                     StableMarkdown(
                         content = message.content,
                         parsedState = completedMarkdownState,
+                        messageId = message.id,
+                        onToggleTask = onToggleTaskItem.takeIf { !message.isStreaming },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1098,6 +1115,21 @@ private fun AgentMessageBlock(
                         type = if (copied) XuanGlyphType.Check else XuanGlyphType.Clipboard,
                         modifier = Modifier.size(15.dp),
                         tint = if (copied) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f)
+                        },
+                    )
+                }
+                IconButton(
+                    onClick = { speechOutput.toggle(message.id, message.content) },
+                    minWidth = 30.dp,
+                    minHeight = 30.dp,
+                ) {
+                    XuanGlyph(
+                        type = if (speaking) XuanGlyphType.Stop else XuanGlyphType.Play,
+                        modifier = Modifier.size(15.dp),
+                        tint = if (speaking) {
                             MiuixTheme.colorScheme.primary
                         } else {
                             MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f)
@@ -1195,13 +1227,17 @@ private fun StableMarkdown(
     tone: ChatMarkdownTone = ChatMarkdownTone.Answer,
     markdownState: MarkdownState? = null,
     parsedState: State.Success? = null,
+    messageId: String? = null,
+    onToggleTask: ((String, Int) -> Unit)? = null,
 ) {
     // 流式终态已有完整 AST，直接复用，避免新解析器的 Loading 原文先撑高页面再缩回。
     val state = parsedState ?: (markdownState ?: rememberMarkdownState(
         content = content,
         retainState = true,
     )).state.collectAsState().value
-    val components = remember { chatMarkdownComponents() }
+    val components = remember(messageId, onToggleTask) {
+        chatMarkdownComponents(messageId = messageId, onToggleTask = onToggleTask)
+    }
     Markdown(
         state = state,
         colors = chatMarkdownColors(tone),
@@ -1238,6 +1274,14 @@ private fun StableMarkdown(
     )
 }
 
+/**
+ * 供文件预览等场景复用的 Markdown 渲染入口：无流式动画、无待办交互。
+ */
+@Composable
+internal fun MarkdownPreview(content: String, modifier: Modifier = Modifier) {
+    StableMarkdown(content = content, modifier = modifier)
+}
+
 @Composable
 private fun StreamingMarkdown(
     state: StreamingMarkdownState,
@@ -1246,14 +1290,18 @@ private fun StreamingMarkdown(
     onRevealCompleteChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     tone: ChatMarkdownTone = ChatMarkdownTone.Answer,
+    messageId: String? = null,
+    onToggleTask: ((String, Int) -> Unit)? = null,
 ) {
     val revealCoordinator = state.revealCoordinator
     // 思考紧跟已收到的增量，避免高速思考先排版占位、再受正文逐字速度限制而积压。
     val animateReveal = tone == ChatMarkdownTone.Answer
-    val components = remember(revealCoordinator, isStreaming, animateReveal) {
+    val components = remember(revealCoordinator, isStreaming, animateReveal, messageId, onToggleTask) {
         chatMarkdownComponents(
             revealCoordinator = revealCoordinator.takeIf { animateReveal },
             suppressEmptyListMarkers = isStreaming && animateReveal,
+            messageId = messageId,
+            onToggleTask = onToggleTask,
         )
     }
     val parseTargets = state.parseTargets
@@ -1608,6 +1656,8 @@ private fun chatMarkdownPadding() = markdownPadding(
 private fun chatMarkdownComponents(
     revealCoordinator: SmoothTextRevealCoordinator? = null,
     suppressEmptyListMarkers: Boolean = false,
+    messageId: String? = null,
+    onToggleTask: ((String, Int) -> Unit)? = null,
 ) = markdownComponents(
     text = { model ->
         if (revealCoordinator == null) {
@@ -1621,14 +1671,15 @@ private fun chatMarkdownComponents(
         }
     },
     paragraph = { model ->
-        if (revealCoordinator == null || model.node.containsMarkdownImage()) {
-            MarkdownParagraph(
+        val blockMath = remember(model.node, model.content) { displayMathOf(model) }
+        when {
+            blockMath != null -> MathBlock(latex = blockMath)
+            revealCoordinator == null || model.node.containsMarkdownImage() -> MarkdownParagraph(
                 content = model.content,
                 node = model.node,
                 style = model.typography.paragraph,
             )
-        } else {
-            ChatRevealMarkdownText(
+            else -> ChatRevealMarkdownText(
                 model = model,
                 style = model.typography.paragraph,
                 revealCoordinator = revealCoordinator,
@@ -1641,6 +1692,8 @@ private fun chatMarkdownComponents(
             ordered = true,
             revealCoordinator = revealCoordinator,
             suppressEmptyMarker = suppressEmptyListMarkers,
+            messageId = messageId,
+            onToggleTask = onToggleTask,
         )
     },
     unorderedList = { model ->
@@ -1649,6 +1702,8 @@ private fun chatMarkdownComponents(
             ordered = false,
             revealCoordinator = revealCoordinator,
             suppressEmptyMarker = suppressEmptyListMarkers,
+            messageId = messageId,
+            onToggleTask = onToggleTask,
         )
     },
     heading1 = { ChatHeadingBlock(it, it.typography.h1, revealCoordinator = revealCoordinator) },
@@ -1683,12 +1738,17 @@ private fun chatMarkdownComponents(
             null
         }
         MarkdownCodeFence(model.content, model.node, style = model.typography.code) { code, language, style ->
-            ChatCodeBlock(
-                code = code,
-                language = language,
-                style = style,
-                revealState = revealState,
-            )
+            // ```math / ```latex 直接走公式渲染，复用同一套 KaTeX 管线。
+            if (language.equals("math", ignoreCase = true) || language.equals("latex", ignoreCase = true)) {
+                MathBlock(latex = code.trim())
+            } else {
+                ChatCodeBlock(
+                    code = code,
+                    language = language,
+                    style = style,
+                    revealState = revealState,
+                )
+            }
         }
     },
     codeBlock = { model ->
@@ -1732,6 +1792,8 @@ private fun ChatMarkdownList(
     ordered: Boolean,
     revealCoordinator: SmoothTextRevealCoordinator?,
     suppressEmptyMarker: Boolean,
+    messageId: String? = null,
+    onToggleTask: ((String, Int) -> Unit)? = null,
     depth: Int = model.listDepth,
 ) {
     val components = LocalMarkdownComponents.current
@@ -1784,13 +1846,26 @@ private fun ChatMarkdownList(
                         ),
                     ) {
                         if (checkboxNode != null) {
-                            components.checkbox(
-                                MarkdownComponentModel(
-                                    content = model.content,
-                                    node = checkboxNode,
-                                    typography = model.typography,
-                                ),
-                            )
+                            val checkboxChecked = remember(checkboxNode, model.content) {
+                                model.content
+                                    .substring(checkboxNode.startOffset, checkboxNode.endOffset)
+                                    .contains('x', ignoreCase = true)
+                            }
+                            // 待办项只有定稿消息可交互：流式过程中正文还在改写，点击会指向错误行。
+                            if (messageId != null && onToggleTask != null) {
+                                TaskCheckbox(
+                                    checked = checkboxChecked,
+                                    onClick = { onToggleTask(messageId, checkboxNode.startOffset) },
+                                )
+                            } else {
+                                components.checkbox(
+                                    MarkdownComponentModel(
+                                        content = model.content,
+                                        node = checkboxNode,
+                                        typography = model.typography,
+                                    ),
+                                )
+                            }
                         } else if (ordered) {
                             Text(
                                 text = "${initialListNumber + index}.",
@@ -1836,6 +1911,8 @@ private fun ChatMarkdownList(
                                         ordered = true,
                                         revealCoordinator = revealCoordinator,
                                         suppressEmptyMarker = suppressEmptyMarker,
+                                        messageId = messageId,
+                                        onToggleTask = onToggleTask,
                                         depth = depth + 1,
                                     )
                                 }
@@ -1850,6 +1927,8 @@ private fun ChatMarkdownList(
                                         ordered = false,
                                         revealCoordinator = revealCoordinator,
                                         suppressEmptyMarker = suppressEmptyMarker,
+                                        messageId = messageId,
+                                        onToggleTask = onToggleTask,
                                         depth = depth + 1,
                                     )
                                 }
@@ -1865,6 +1944,39 @@ private fun ChatMarkdownList(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 可点击的 GFM 待办复选框。
+ *
+ * 用 15dp 的方框替掉库默认的静态图标：库的 marker 不可交互，而待办清单的第一诉求
+ * 就是点一下。视觉上与列表项目号同宽，避免勾选后正文横向跳动。
+ */
+@Composable
+private fun TaskCheckbox(
+    checked: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = MiuixTheme.colorScheme.primary
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        modifier = Modifier
+            .size(15.dp)
+            .clip(shape)
+            .background(if (checked) accent else Color.Transparent)
+            .border(1.dp, if (checked) accent else MiuixTheme.colorScheme.outline, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            XuanGlyph(
+                type = XuanGlyphType.Check,
+                modifier = Modifier.size(10.dp),
+                tint = Color.White,
+                strokeWidth = 2.4.dp,
+            )
         }
     }
 }
@@ -1996,6 +2108,67 @@ private fun ChatHeadingBlock(
 }
 
 /**
+ * 块级 LaTeX：优先用内置 KaTeX 渲染成位图；渲染中或失败时回退为等宽源码，
+ * 保证流式输出时不会出现空白跳动。
+ */
+@Composable
+private fun MathBlock(latex: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val color = MiuixTheme.colorScheme.onSurface.toArgb()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val maxWidthPx = with(density) { (screenWidthDp.dp - 72.dp).toPx().toInt() }
+    val textSizePx = with(density) { 15.sp.toPx() }.toInt()
+    val bitmap by produceState<Bitmap?>(
+        initialValue = null,
+        latex,
+        color,
+        maxWidthPx,
+    ) {
+        value = LatexBitmapRenderer.render(
+            context = context,
+            latex = latex,
+            textSizePx = textSizePx,
+            textColor = color,
+            maxWidthPx = maxWidthPx.coerceAtLeast(1),
+        )
+    }
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val image = bitmap
+        if (image != null) {
+            val naturalWidth = with(density) { image.width.toDp() }
+            val naturalHeight = with(density) { image.height.toDp() }
+            val scale = if (naturalWidth > maxWidth) maxWidth / naturalWidth else 1f
+            Image(
+                bitmap = image.asImageBitmap(),
+                contentDescription = latex,
+                modifier = Modifier.size(naturalWidth * scale, naturalHeight * scale),
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            Text(
+                text = latex,
+                style = MiuixTheme.textStyles.body2,
+                fontFamily = FontFamily.Monospace,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+    }
+}
+
+/** 整段形如 `$$ ... $$` 时返回内部公式，否则 null（只处理独立成段的块级公式）。 */
+private fun displayMathOf(model: MarkdownComponentModel): String? {
+    val raw = model.node.getUnescapedTextInNode(model.content).trim()
+    if (!raw.startsWith("$$") || !raw.endsWith("$$") || raw.length <= 4) return null
+    return raw.substring(2, raw.length - 2).trim().takeIf(String::isNotEmpty)
+}
+
+/**
  * 代码块：顶栏显示语言标签并提供一键复制，正文等宽字体、超出横向滚动。
  */
 @Composable
@@ -2066,9 +2239,12 @@ private fun ChatCodeBlock(
                 .height(0.5.dp)
                 .background(MiuixTheme.colorScheme.outline.copy(alpha = 0.45f)),
         )
+        val wrapLongLines = LocalAppearanceSettings.current.codeBlockWrap
         val codeModifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .let { base ->
+                if (wrapLongLines) base else base.horizontalScroll(rememberScrollState())
+            }
             .padding(horizontal = 13.dp, vertical = 11.dp)
             .let { base ->
                 if (revealState != null) base.smoothTextReveal(revealState) else base
