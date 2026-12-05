@@ -44,11 +44,26 @@ internal data class ProviderRequest(
     val tools: JSONArray,
     val sessionId: String = java.util.UUID.randomUUID().toString(),
     val purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
+    /**
+     * 压缩请求是否刻意保持与主会话完全一致的前缀。
+     *
+     * 本地 llama-server 按「最长公共前缀」复用 KV：只要 system、工具目录与历史消息
+     * 与上一轮请求逐字节一致，压缩就只需 prefill 末尾追加的指令。为此这类请求
+     * 不能替换 config 里的 extraBody（会改变 chat template），也不能裁剪工具目录，
+     * 只能额外把 tool_choice 压成 none。
+     */
+    val prefixPreservingCompaction: Boolean = false,
 ) {
-    val effectiveConfig: AgentModelClient.ModelConfig get() = if (!purpose.allowsTools) {
-        config.copy(hostedWebSearchEnabled = false, extraBodyJson = "", customBody = emptyList())
-    } else config
-    val effectiveTools: JSONArray get() = if (purpose.allowsTools) tools else JSONArray()
+    val effectiveConfig: AgentModelClient.ModelConfig get() = when {
+        purpose.allowsTools -> config
+        prefixPreservingCompaction -> config
+        else -> config.copy(hostedWebSearchEnabled = false, extraBodyJson = "", customBody = emptyList())
+    }
+    val effectiveTools: JSONArray get() = when {
+        purpose.allowsTools -> tools
+        prefixPreservingCompaction -> tools
+        else -> JSONArray()
+    }
 }
 
 internal data class ProviderResponse(

@@ -105,6 +105,27 @@ class ScrollGestureContractTest {
         assertNull(ScrollDirection.parse("forward"))
     }
 
+    @Test
+    fun smallAmountTravelsAboutAThirdOfTheBounds() {
+        val full = requireNotNull(ScrollDirection.DOWN.gestureWithin(bounds, ScrollAmount.FULL))
+        val small = requireNotNull(ScrollDirection.DOWN.gestureWithin(bounds, ScrollAmount.SMALL))
+        val span = bounds.bottom - bounds.top - 1
+
+        val fullTravel = kotlin.math.abs(full.start.y - full.end.y)
+        val smallTravel = kotlin.math.abs(small.start.y - small.end.y)
+        assertTrue("small=$smallTravel full=$fullTravel", smallTravel < fullTravel)
+        assertTrue(smallTravel in (span * 0.25f).toInt()..(span * 0.35f).toInt())
+        assertInside(small, bounds)
+    }
+
+    @Test
+    fun amountParsingFallsBackToFull() {
+        assertEquals(ScrollAmount.SMALL, ScrollAmount.parse(" small "))
+        assertEquals(ScrollAmount.FULL, ScrollAmount.parse("full"))
+        assertEquals(ScrollAmount.FULL, ScrollAmount.parse(null))
+        assertEquals(ScrollAmount.FULL, ScrollAmount.parse("quarter"))
+    }
+
     private fun assertNearFractions(
         far: Int,
         near: Int,

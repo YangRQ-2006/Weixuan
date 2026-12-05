@@ -75,7 +75,7 @@ internal class AgentContextSession(
             var attempts = 0
             do {
                 candidate = AgentContextCompactor(config, provider, runController, roleplay = roleplay).compact(
-                    candidate, systemCount, sensitiveIds(), force,
+                    candidate, systemCount, sensitiveIds(), force, tools = roundTools,
                 )
                 attempts++
                 val tokens = budget.estimate(candidate, roundTools)

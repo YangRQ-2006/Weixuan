@@ -247,18 +247,47 @@ class AgentContextCompactionTest {
     fun summaryOverflowSplitsHistoryWithoutDroppingGroups() {
         var requests = 0
         val seen = mutableListOf<String>()
-        val result = AgentContextCompactor(config, provider { request, _ ->
-            requests++
-            val historyText = request.messages.getJSONObject(1).getString("content")
-            if (Regex("问题 [1-4]").findAll(historyText).count() > 2) {
-                throw AgentModelFailure("CONTEXT_OVERFLOW", false, "fixture")
-            }
-            seen += historyText
-            response("之前的工作已完成。")
-        }, AgentRunController()).compact(jsonHistory(), 1, emptySet(), force = true)
-        assertEquals(3, requests)
+        val result = AgentContextCompactor(
+            config.copy(baseUrl = "https://refuse.invalid"),
+            provider { request, _ ->
+                requests++
+                // 前缀模式先被端点拒绝（模拟不认 tool_choice=none），随后按原有分段逻辑摘要。
+                if (request.prefixPreservingCompaction) {
+                    throw AgentModelFailure("HTTP_400", false, "fixture rejects prefix compaction")
+                }
+                val historyText = request.messages.getJSONObject(1).getString("content")
+                if (Regex("问题 [1-4]").findAll(historyText).count() > 2) {
+                    throw AgentModelFailure("CONTEXT_OVERFLOW", false, "fixture")
+                }
+                seen += historyText
+                response("之前的工作已完成。")
+            },
+            AgentRunController(),
+        ).compact(jsonHistory(), 1, emptySet(), force = true)
+        assertEquals(4, requests)
         for (turn in 1..4) assertTrue(seen.any { it.contains("问题 $turn") })
         assertTrue(result.toString().contains("问题 6"))
+    }
+
+    @Test
+    fun compactionRequestReusesSystemPromptToolsAndHistoryPrefix() {
+        val tools = JSONArray().put(JSONObject().put("type", "function")
+            .put("function", JSONObject().put("name", "fixture_tool")))
+        var captured: ProviderRequest? = null
+        AgentContextCompactor(config, provider { request, _ ->
+            captured = request
+            response("此前已完成天气查询。")
+        }, AgentRunController()).compact(jsonHistory(), 1, emptySet(), force = true, tools = tools)
+
+        val request = checkNotNull(captured)
+        assertTrue("压缩请求应标记为前缀复用", request.prefixPreservingCompaction)
+        assertEquals(ProviderRequestPurpose.COMPACTION, request.purpose)
+        // system 与工具目录必须与主会话完全一致，否则本地引擎的前缀缓存失效。
+        assertEquals("固定规则", request.messages.getJSONObject(0).getString("content"))
+        assertEquals(1, request.effectiveTools.length())
+        val last = request.messages.getJSONObject(request.messages.length() - 1)
+        assertEquals("user", last.getString("role"))
+        assertTrue(last.getString("content").contains("只输出继续任务所需的上下文摘要"))
     }
 
     @Test

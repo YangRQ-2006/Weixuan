@@ -290,7 +290,7 @@ internal class RootShellDeviceController(
         return inputCommand("input swipe $x1 $y1 $x2 $y2 $duration", "swipe")
     }
 
-    fun scroll(direction: String): String {
+    fun scroll(direction: String, amount: String? = null): String {
         val parsed = ScrollDirection.parse(direction)
             ?: return scrollErrorJson(
                 "scroll",
@@ -298,10 +298,24 @@ internal class RootShellDeviceController(
                 "INVALID_ARGUMENT",
                 "direction 仅支持 up/down/left/right",
             )
-        AgentAccessibilityService.current()?.let { service ->
-            return scrollActionJson("scroll", service.scrollCurrent(parsed))
+        val amplitude = ScrollAmount.parse(amount)
+        // SMALL 需要精确到像素的位移，无障碍的整屏滚动做不到，直接走 Root 手势。
+        if (amplitude == ScrollAmount.FULL) {
+            AgentAccessibilityService.current()?.let { service ->
+                return scrollActionJson("scroll", service.scrollCurrent(parsed))
+            }
         }
-        if (!rootAvailable()) return accessibilityUnavailable()
+        if (!rootAvailable()) {
+            if (amplitude != ScrollAmount.FULL) {
+                return scrollErrorJson(
+                    "scroll",
+                    parsed,
+                    "ACCESSIBILITY_UNAVAILABLE",
+                    "amount=small 需要 Root 手势支持；当前无障碍可整屏滚动，请改用整屏或先授权 Root",
+                )
+            }
+            return accessibilityUnavailable()
+        }
         val beforeNodes = dumpUiNodes(120)
         val targetBounds = beforeNodes
             .asSequence()
@@ -316,6 +330,7 @@ internal class RootShellDeviceController(
             beforeNodes = beforeNodes,
             maxNodes = 120,
             targetIndex = null,
+            amount = amplitude,
         )
     }
 
@@ -410,6 +425,7 @@ internal class RootShellDeviceController(
         observation: ElementObservation,
         index: Int,
         direction: String,
+        amount: String? = null,
     ): String {
         val parsed = ScrollDirection.parse(direction)
             ?: return scrollErrorJson(
@@ -418,8 +434,10 @@ internal class RootShellDeviceController(
                 "INVALID_ARGUMENT",
                 "direction 仅支持 up/down/left/right",
             )
+        val amplitude = ScrollAmount.parse(amount)
         val snapshot = observation.accessibilitySnapshot
-        if (snapshot != null) {
+        // SMALL 需要节点内的精确位移，无障碍只能整屏滚动，改走 Root 手势。
+        if (snapshot != null && amplitude == ScrollAmount.FULL) {
             val service = AgentAccessibilityService.current()
                 ?: return scrollErrorJson(
                     "scroll_element",
@@ -432,7 +450,17 @@ internal class RootShellDeviceController(
                 result = service.scrollNode(snapshot, index, parsed),
             )
         }
-        if (!rootAvailable()) return rootRequired()
+        if (!rootAvailable()) {
+            if (amplitude != ScrollAmount.FULL) {
+                return scrollErrorJson(
+                    "scroll_element",
+                    parsed,
+                    "ACCESSIBILITY_UNAVAILABLE",
+                    "amount=small 需要 Root 手势支持；请改用整屏滚动或先授权 Root",
+                )
+            }
+            return rootRequired()
+        }
         val resolved = resolveUiAutomatorNode(observation, index)
             ?: return scrollErrorJson(
                 "scroll_element",
@@ -456,6 +484,7 @@ internal class RootShellDeviceController(
             beforeNodes = resolved.currentNodes,
             maxNodes = observation.maxNodes,
             targetIndex = index,
+            amount = amplitude,
         )
     }
 
@@ -529,15 +558,31 @@ internal class RootShellDeviceController(
         val timeout = timeoutMs.coerceIn(500, 60_000)
         val deadline = System.currentTimeMillis() + timeout
         var attempts = 0
+        var lastDumpAt = 0L
+        var dumpedBefore = false
         while (System.currentTimeMillis() <= deadline) {
             attempts++
             val service = AgentAccessibilityService.current()
             if (service == null && !rootAvailable()) return accessibilityUnavailable()
-            val nodes = service
+            // uiautomator dump 每次都要拉起一次进程并解析整棵树（1~2 秒）；
+            // 轮询间隔只有几百毫秒，按原来的写法会在一次等待里连续 dump 十几次。
+            // 这里给 dump 单独设最小间隔，其余轮次只复用上一次结果。
+            val serviceNodes = service
                 ?.queryNodes(120)
                 ?.map { it.toUiNode() }
                 ?.takeIf { it.isNotEmpty() }
-                ?: if (rootAvailable()) dumpUiNodes(120) else emptyList()
+            val nodes = serviceNodes ?: if (rootAvailable()) {
+                val now = SystemClock.elapsedRealtime()
+                if (dumpedBefore && now - lastDumpAt < DUMP_MIN_INTERVAL_MS) {
+                    emptyList()
+                } else {
+                    lastDumpAt = now
+                    dumpedBefore = true
+                    dumpUiNodes(120)
+                }
+            } else {
+                emptyList()
+            }
             val match = nodes.firstOrNull { node ->
                 val haystacks = if (includeDesc) listOf(node.text, node.desc) else listOf(node.text)
                 haystacks.any { value -> matches(value, needle, matchMode) }
@@ -826,6 +871,7 @@ internal class RootShellDeviceController(
 
     private fun dumpUiNodes(maxNodes: Int): List<UiNode> {
         if (!rootAvailable()) return emptyList()
+        val startedAt = SystemClock.elapsedRealtime()
         val result = runSuText(
             "uiautomator dump --compressed /data/local/tmp/eta_window.xml >/dev/null && " +
                 "cat /data/local/tmp/eta_window.xml && rm -f /data/local/tmp/eta_window.xml",
@@ -838,7 +884,13 @@ internal class RootShellDeviceController(
             )
             return emptyList()
         }
-        return parseUiNodes(result.output, maxNodes)
+        val parsed = parseUiNodes(result.output, maxNodes)
+        logger.info(
+            "Agent device action=dump_ui outcome=succeeded source=root " +
+                "nodeCount=${parsed.size} chars=${result.output.length} " +
+                "elapsed_ms=${SystemClock.elapsedRealtime() - startedAt}"
+        )
+        return parsed
     }
 
     private fun parseUiNodes(xml: String, maxNodes: Int): List<UiNode> {
@@ -920,9 +972,10 @@ internal class RootShellDeviceController(
         beforeNodes: List<UiNode>,
         maxNodes: Int,
         targetIndex: Int?,
+        amount: ScrollAmount = ScrollAmount.FULL,
     ): String {
         val startedAt = SystemClock.elapsedRealtime()
-        val gesture = direction.gestureWithin(bounds)
+        val gesture = direction.gestureWithin(bounds, amount)
             ?: return scrollErrorJson(
                 tool,
                 direction,
@@ -960,6 +1013,7 @@ internal class RootShellDeviceController(
             .put("ok", moved)
             .put("tool", tool)
             .put("direction", direction.name.lowercase())
+            .put("amount", amount.name.lowercase())
             .put("moved", moved)
             .put("at_boundary", JSONObject.NULL)
             .put("executor", "root")
@@ -1432,6 +1486,9 @@ internal class RootShellDeviceController(
         private const val MAX_INPUT_TEXT_CHARS = 1_000
         private const val MAX_REPLACE_TEXT_CHARS = 4_000
         private const val MAX_CLIPBOARD_TEXT_CHARS = 20_000
+
+        /** wait_for_text 轮询时两次整树 dump 的最小间隔：dump 自身要 1~2 秒，没必要更密。 */
+        private const val DUMP_MIN_INTERVAL_MS = 1_200L
         private val ROOT_OBSERVATION_IDS = AtomicLong(0)
     }
 }

@@ -209,8 +209,14 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
 
         val requestJson = buildRequestJson(config, request.messages, request.effectiveTools).apply {
             if (!request.purpose.allowsTools) {
-                remove("tools")
-                remove("tool_choice")
+                // 压缩请求在本地引擎上刻意沿用主会话前缀（工具定义同样进 prompt 前缀），
+                // 只把 tool_choice 压成 none；端点不认这个值时会 400，由调用方退回隔离摘要。
+                if (request.prefixPreservingCompaction && (optJSONArray("tools")?.length() ?: 0) > 0) {
+                    put("tool_choice", "none")
+                } else {
+                    remove("tools")
+                    remove("tool_choice")
+                }
             }
         }
         val existingToolCallIds = ChatToolCallHistory.referencedIds(request.messages) +

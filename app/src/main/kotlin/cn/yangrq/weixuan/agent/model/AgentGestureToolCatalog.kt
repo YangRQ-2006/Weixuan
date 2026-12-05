@@ -146,7 +146,7 @@ internal object AgentGestureToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "scroll",
-                    description = "按内容浏览方向滚动当前屏幕：down 显示下方内容，up 显示上方内容，left 显示左侧内容，right 显示右侧内容。",
+                    description = "按内容浏览方向滚动当前屏幕：down 显示下方内容，up 显示上方内容，left 显示左侧内容，right 显示右侧内容。amount=small 只滚约三分之一屏，用来把目标项微调进视野，避免整屏翻过目标后还要反向滚。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
@@ -158,6 +158,13 @@ internal object AgentGestureToolCatalog {
                                         .put("type", "string")
                                         .put("enum", JSONArray().put("up").put("down").put("left").put("right"))
                                 )
+                                .put(
+                                    "amount",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("enum", JSONArray().put("full").put("small"))
+                                        .put("description", "滚动幅度；默认 full 整屏 60%，small 约 30%，用于微调。small 需要 Root。")
+                                )
                         )
                         .put("required", JSONArray().put("direction"))
                 )
@@ -165,7 +172,7 @@ internal object AgentGestureToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "scroll_element",
-                    description = "按内容浏览方向滚动指定观察快照中的可滚动 UI 节点：down 显示下方内容，up 显示上方内容，left 显示左侧内容，right 显示右侧内容。index 与 observation_id 必须来自同一次最近的 observe_screen；若观察已过期，先重新观察。Runtime 会在执行前确认 Eta 无障碍服务已经连接。",
+                    description = "按内容浏览方向滚动指定观察快照中的可滚动 UI 节点：down 显示下方内容，up 显示上方内容，left 显示左侧内容，right 显示右侧内容。index 与 observation_id 必须来自同一次最近的 observe_screen；若观察已过期，先重新观察。amount=small 只滚约三分之一，用于微调。Runtime 会在执行前确认 Eta 无障碍服务已经连接。",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
@@ -189,6 +196,13 @@ internal object AgentGestureToolCatalog {
                                         .put("type", "string")
                                         .put("enum", JSONArray().put("up").put("down").put("left").put("right"))
                                         .put("description", "内容浏览方向；down 显示下方内容，up 显示上方内容。")
+                                )
+                                .put(
+                                    "amount",
+                                    JSONObject()
+                                        .put("type", "string")
+                                        .put("enum", JSONArray().put("full").put("small"))
+                                        .put("description", "滚动幅度；默认 full，small 约 30% 用于微调。small 需要 Root。")
                                 )
                         )
                         .put("required", JSONArray().put("index").put("observation_id").put("direction"))
