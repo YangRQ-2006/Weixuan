@@ -72,24 +72,24 @@ object ImageGenCatalog {
     val MODELS: List<ImageGenModel> = listOf(
         ImageGenModel(
             id = "sd15-npu-512",
-            title = "Stable Diffusion 1.5 · NPU fp16",
-            tagline = "骁龙 NPU 全流程 · 512² 约 25 秒",
-            summary = "SD1.5 的三个子网全部编译成 Hexagon HTP v81 的 QNN context，在 NPU 上" +
-                "依次执行：CLIP 文本编码（$GRAPH_TE）→ UNet 20 步 CFG 去噪（$GRAPH_UNET）→ " +
+            title = "DreamShaper 8 · SD1.5 架构 · NPU fp16",
+            tagline = "骁龙 NPU 全流程 · 512² 约 25 秒 · DPM++ 2M",
+            summary = "DreamShaper 8 的三个子网全部编译成 Hexagon HTP v81 的 QNN context，在 NPU 上" +
+                "依次执行：CLIP 文本编码（$GRAPH_TE）→ UNet 24 步 DPM++ 2M · Karras 去噪（$GRAPH_UNET）→ " +
                 "VAE 解码（$GRAPH_VAE）。全程不离端，出图约 25 秒（含 2GB 权重加载则约 45 秒）。" +
                 "分辨率固定 512×512：context 按固定 shape 编译，UNet 的 latent 只能是 4×64×64，" +
-                "换尺寸必须重新转换。" +
+                "换尺寸必须重新转换；1024²/2048² 由 Real-ESRGAN x4 超分补齐。" +
                 "注意：与语言模型互斥——出图前自动停 LLM 腾出 2GB，出图后自动恢复。",
             resolution = 512,
             files = listOf(
-                ImageGenFile("unet.bin", 1652, "UNet · 20 步去噪"),
+                ImageGenFile("unet.bin", 1652, "UNet · DreamShaper 8 去噪"),
                 ImageGenFile("text_encoder.bin", 237, "CLIP 文本编码"),
                 ImageGenFile("vae.bin", 118, "VAE 解码"),
                 // 可选：装了才能出 1024 / 2048
                 ImageGenFile("esrgan.bin", 100, "Real-ESRGAN x4 超分", optional = true),
             ),
             backend = "Hexagon HTP v81",
-            stepSeconds = 1.1f,
+            stepSeconds = 0.62f,
         ),
     )
 

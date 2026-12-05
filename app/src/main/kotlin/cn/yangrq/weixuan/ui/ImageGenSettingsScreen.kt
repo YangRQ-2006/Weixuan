@@ -92,8 +92,8 @@ internal fun ImageGenSettingsScreen(onBack: () -> Unit) {
         item(key = "image_gen_model_card") {
             EtaPreferenceGroup(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 Text(
-                    text = "Stable Diffusion 1.5 · Hexagon NPU fp16\n" +
-                        "目前内置的生图模型只有这一个：512² 约 25 秒，超分后 1024²/2048²。\n" +
+                    text = "DreamShaper 8 · SD1.5 架构 · Hexagon NPU fp16\n" +
+                        "DPM++ 2M 采样，512² 热态约 16 秒，超分后 1024²/2048²。\n" +
                         "模型文件在 模型市场 → 生图模型 里可直接查看体积与体检结果。",
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

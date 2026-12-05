@@ -188,7 +188,12 @@ internal class AgentLocalTools(
                 "long_press" -> afterAction(longPress(args))
                 "long_press_element" -> afterAction(longPressElement(args))
                 "swipe" -> afterAction(swipe(args))
-                "scroll" -> afterAction(deviceController.scroll(args.optString("direction")))
+                "scroll" -> afterAction(
+                deviceController.scroll(
+                    args.optString("direction"),
+                    args.optString("amount").ifBlank { null },
+                )
+            )
                 "scroll_element" -> afterAction(scrollElement(args))
                 "type_text" -> afterAction(typeText(args))
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
@@ -539,7 +544,8 @@ internal class AgentLocalTools(
         return deviceController.scrollElement(
             observation = observation,
             index = args.optInt("index", -1),
-            direction = args.optString("direction")
+            direction = args.optString("direction"),
+            amount = args.optString("amount").ifBlank { null },
         )
     }
 
@@ -1479,10 +1485,19 @@ internal class AgentLocalTools(
 
         val cfg = ImageGenerationEngine.GenConfig(
             prompt = prompt,
-            negativePrompt = args.optString("negative_prompt", "").ifBlank { null },
+            // 模型极少主动写负向词，空串等于让 CFG 只对着「空条件」外推——SD1.5 base
+            // 在这种设置下典型表现就是发灰、塑料感、手指/肢体崩。这里补一条通用质量负向词，
+            // 模型显式传了就用模型的（也支持传 "none" 关闭）。
+            negativePrompt = args.optString("negative_prompt", "").trim().let {
+                when {
+                    it.equals("none", true) -> null
+                    it.isNotEmpty() -> it
+                    else -> DEFAULT_NEGATIVE_PROMPT
+                }
+            },
             width = args.optInt("width", 512),
             height = args.optInt("height", 512),
-            steps = args.optInt("steps", 20).coerceIn(4, 30),
+            steps = args.optInt("steps", 24).coerceIn(4, 40),
             cfgScale = args.optDouble("cfg_scale", 7.0).toFloat().coerceIn(1f, 20f),
             seed = args.optLong("seed", -1L),
         )
@@ -1653,6 +1668,16 @@ internal class AgentLocalTools(
     private companion object {
         /** sd.cpp 支持的图像模型格式（模型发现用） */
         val SD_MODEL_EXTENSIONS = listOf(".gguf", ".safetensors", ".ckpt", ".pth", ".pt")
+
+        /**
+         * 未显式传负向词时的兜底。SD1.5 base 在「空负向词 + cfg 7」下会发灰、
+         * 出塑料皮肤、手指和肢体容易崩；这条覆盖最常见的退化方向，模型可整体覆盖，
+         * 或传 "none" 关闭。
+         */
+        const val DEFAULT_NEGATIVE_PROMPT =
+            "lowres, blurry, out of focus, jpeg artifacts, watermark, signature, text, " +
+                "extra limbs, extra fingers, fused fingers, deformed hands, bad anatomy, " +
+                "disfigured, oversaturated, plastic skin, cgi, 3d render, doll"
 
         val DEVICE_DIRECT_TOOL_NAMES = setOf(
             "set_alarm",

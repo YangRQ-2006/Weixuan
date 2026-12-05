@@ -1,7 +1,7 @@
-# 微玄 · 本地图像生成（GPU / Vulkan 后端）
+# 微玄 · 本地图像生成
 
-> 状态：**已实现代码，未编译验证**（2026-10-07）。
-> 编译与真机实测待执行（见文末「待办」）。
+> 状态：GPU（Vulkan / stable-diffusion.cpp）与 NPU（Hexagon HTP / QNN）两条路线均已实现并在真机跑通（2026-12-05）。
+> NPU 的转换细节、数值验证与踩坑见 [NPU_IMAGE_GENERATION.md](NPU_IMAGE_GENERATION.md)；本文主要描述 GPU 路线与工具契约。
 
 ## 1. 它是什么
 
@@ -68,25 +68,26 @@ HuggingFace 在国内不可达，引擎默认下载基址为 `https://hf-mirror.
 ## 6. 工具行为
 
 ```
-generate_image(prompt, negative_prompt?, width=512|768, height=512|768,
-               steps=4..30, cfg_scale=1..20, seed?)
-→ { ok, path, width, height, seconds, note }
+generate_image(prompt, negative_prompt?, upscale=1|2|4, ratio="1:1", steps=4..40,
+               cfg_scale=1..20, seed?, backend="auto"|"npu"|"gpu")
+→ { ok, path, width, height, seconds, prompt, note }
 ```
 
-- 图片存到 `<filesDir>/images/img-<时间戳>.png`
-- 结果里给绝对路径，模型可用 `read_image` 回看
+- `prompt` 必须是英文（CLIP 只认英文 BPE，中文会被切成 `<|unk|>`，条件失效）；schema 里也限制在 ~40 词（75 token）以内
+- `negative_prompt` 省略时注入内置质量负向词，传 `"none"` 关闭
+- `upscale` 走 NPU 时是 Real-ESRGAN x4 超分（1=512、2=1024、4=2048）；GPU 路线按原始 width/height 出图
+- `ratio` 是超分后的居中裁切比例（1:1 / 4:3 / 3:4 / 16:9 / 9:16）
+- `backend=auto`：NPU 权重齐全就走 NPU，否则回落 GPU
+- 图片存到 `<filesDir>/images/img-<时间戳>.png`；结果里给绝对路径，模型可用 `read_image` 回看
 - 失败码：`IMAGE_DISABLED` / `MODEL_MISSING` / `IMAGE_ERROR`
 
-## 7. NPU 路线（后续，已获授权）
+## 7. NPU 路线（已落地）
 
-- 授权：local-dream 作者 xororz，issue #327（2026-10-07）：
-  「You're free to use the code from this project for non-commercial purposes.
-   You can use it under AGPL-3.0. But please keep the original copyright and license notices.」
-- 待办：Qualcomm AI Runtime SDK 2.50.0.260828（用户从
-  https://www.qualcomm.com/developer/software/qualcomm-ai-engine-direct-sdk 下载；
-  developer.qualcomm.cn 在国内不可达，用 www.qualcomm.com）
-- 注意：npu-lab 实测 **V79 的 context binary 不能跑在 V81 上** → 模型必须匹配 Hexagon 版本
-- 集成后与 Vulkan 版是**两个独立引擎**，由设置项切换
+- 自建 QNN 引擎（`app/src/main/jni/qnn/`），不桥接 local-dream；SD1.5 架构的三个子网各自编译成 HTP v81 的 context
+- 底模为 DreamShaper 8 的 UNet（TE/VAE 与 SD1.5 通用），采样器 DPM++ 2M + Karras，24 步
+- 512² 热态约 16 秒；1024²/2048² 由 Real-ESRGAN x4 超分补齐（约 1.5 秒）
+- 与 GPU 版是**两个独立引擎**，由 `backend` 参数或设置切换；二者都与 LLM 互斥（出图前停 LLM、出图后恢复）
+
 
 ## 8. 待办（按优先级）
 

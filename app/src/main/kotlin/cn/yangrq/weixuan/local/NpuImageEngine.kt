@@ -209,6 +209,14 @@ class NpuImageEngine(private val context: Context) {
             return null
         }
 
+        val sampler = samplerOf(cfg.sampler)
+        val plan = SCHED.plan(steps, sampler)
+        Log.i(
+            TAG,
+            "采样器 $sampler / $steps 步 / cfg ${"%.1f".format(scale)} / " +
+                "prompt=\"${cfg.prompt}\" neg=\"${cfg.negativePrompt.orEmpty()}\" seed=$seed",
+        )
+
         // ② 初始噪声：N(0,1) × sqrt(1-ā_999)，SD1.5 的 init_noise_sigma ≈ 1.0
         val rnd = java.util.Random(seed)
         val x = FloatArray(QnnRunner.LATENT)
@@ -218,12 +226,17 @@ class NpuImageEngine(private val context: Context) {
         val predU = FloatArray(QnnRunner.LATENT)
         val predC = FloatArray(QnnRunner.LATENT)
         val eps = FloatArray(QnnRunner.LATENT)
-        val timesteps = SCHED.timesteps(steps)
-        val total = timesteps.size * 2
+        val x0 = FloatArray(QnnRunner.LATENT)
+        val total = plan.steps * 2
         var done = 0
 
-        for ((idx, t) in timesteps.withIndex()) {
-            ts[0] = t.toFloat()
+        // DPM++ 2M 的 ddim 状态：上一步的 x0 估计与步长（k-diffusion 的 h）
+        var prevX0: FloatArray? = null
+        var hPrev = 0.0
+
+        for (idx in 0 until plan.steps) {
+            val t = plan.ts[idx]
+            ts[0] = t
             if (!QnnRunner.runUnet(encU, ts, x, predU)) {
                 Log.e(TAG, "UNet(uncond) 失败：${QnnRunner.lastError}")
                 return null
@@ -238,7 +251,55 @@ class NpuImageEngine(private val context: Context) {
             onProgress?.invoke(done, total)
 
             for (i in eps.indices) eps[i] = predU[i] + scale * (predC[i] - predU[i])
-            ddimStep(x, eps, t, if (idx + 1 < timesteps.size) timesteps[idx + 1] else -1)
+
+            val sigma = plan.sigma[idx]
+            val acT = 1.0 / (1.0 + sigma * sigma)
+            val alphaT = sqrt(acT)
+            val sqrtOneMinusT = sqrt(1.0 - acT)
+            // 数据预测（x0）：DDIM 与 DPM++ 共用
+            for (i in x.indices) x0[i] = ((x[i] - sqrtOneMinusT * eps[i]) / alphaT).toFloat()
+            // CFG rescale：高 cfg 下 x0 的方差会被放大 → 过饱和/塑料感，
+            // 把 x0 的标准差按 0.7 的强度拉回到当前 latent 的水平（ComfyUI 同款做法）。
+            if (scale > 3f) rescale(x0, x, 0.7f)
+
+            val sigmaNext = if (idx + 1 < plan.steps) plan.sigma[idx + 1] else 0.0
+            if (sampler == Sampler.DDIM) {
+                val acPrev = if (sigmaNext <= 0.0) SCHED.alphasCumprod[0] else 1.0 / (1.0 + sigmaNext * sigmaNext)
+                val sqrtPrev = sqrt(acPrev)
+                val sqrtOneMinusPrev = sqrt(1.0 - acPrev)
+                for (i in x.indices) {
+                    x[i] = (sqrtPrev * x0[i] + sqrtOneMinusPrev * eps[i]).toFloat()
+                }
+            } else if (sigmaNext <= 0.0) {
+                // 末步：sigma → 0，直接取数据预测
+                for (i in x.indices) x[i] = x0[i]
+            } else {
+                // DPM-Solver++(2M)，k-diffusion 的 sigma 空间实现：
+                //   z = x / alpha（把 VP 的 alpha 提出去，等价于 x = x0 + σ·ε）
+                //   z_next = (σn/σ)·z + (1 - σn/σ)·D
+                // 一阶时 D = x0；二阶时 D = (1 + 1/(2r))·x0 − (1/(2r))·x0_prev，r = h_prev/h
+                val alphaNext = 1.0 / sqrt(1.0 + sigmaNext * sigmaNext)
+                val ratio = sigmaNext / sigma
+                val h = ln(sigma / sigmaNext)
+                val prev = prevX0
+                if (prev == null) {
+                    for (i in x.indices) {
+                        val z = x[i] / alphaT
+                        x[i] = (alphaNext * (ratio * z + (1.0 - ratio) * x0[i])).toFloat()
+                    }
+                } else {
+                    val r = hPrev / h
+                    val c = 1.0 / (2.0 * r)
+                    for (i in x.indices) {
+                        val z = x[i] / alphaT
+                        val d = (1.0 + c) * x0[i] - c * prev[i]
+                        x[i] = (alphaNext * (ratio * z + (1.0 - ratio) * d)).toFloat()
+                    }
+                }
+                if (prevX0 == null) prevX0 = FloatArray(x0.size)
+                System.arraycopy(x0, 0, prevX0, 0, x0.size)
+                hPrev = h
+            }
         }
 
         // ③ VAE 解码
@@ -282,6 +343,9 @@ class NpuImageEngine(private val context: Context) {
             if (QnnRunner.runEsr(rgb, argb)) {
                 val hi = Bitmap.createBitmap(QnnRunner.ESR_SIDE, QnnRunner.ESR_SIDE, Bitmap.Config.ARGB_8888)
                 hi.setPixels(argb, 0, QnnRunner.ESR_SIDE, 0, 0, QnnRunner.ESR_SIDE, QnnRunner.ESR_SIDE)
+                // 与双三次按 85:15 混合：Real-ESRGAN 会把纹理「洗」得很均匀，
+                // 纯 GAN 输出放大看有塑料感；掺入一点原始插值能保住边缘的自然过渡。
+                blendWithBicubic(hi, bmp)
                 Log.i(TAG, "超分 x4 完成：${SystemClock.elapsedRealtime() - t} ms")
                 // 2 倍请求：从 2048 降到 1024，比直接 2 倍放大更干净（多出来的细节被平均掉一半噪声）
                 bmp.recycle()
@@ -312,6 +376,32 @@ class NpuImageEngine(private val context: Context) {
         Log.i(TAG, "出图 ${outW}×${outH}")
         bmp.recycle()
         return out.toByteArray()
+    }
+
+    /**
+     * 超分结果与双三次放大结果按 85:15 混合（原地写入 [hi]）。
+     *
+     * Real-ESRGAN 对生成图会输出非常「干净」的纹理，放大后偏塑料；掺一点双三次
+     * 可以保留原始边缘的轻微模糊，观感更接近照片而不是渲染图。
+     */
+    private fun blendWithBicubic(hi: Bitmap, src: Bitmap) {
+        val side = QnnRunner.ESR_SIDE
+        val base = Bitmap.createScaledBitmap(src, side, side, true)
+        val a = IntArray(QnnRunner.ESR_PIXELS)
+        val b = IntArray(QnnRunner.ESR_PIXELS)
+        hi.getPixels(a, 0, side, 0, 0, side, side)
+        base.getPixels(b, 0, side, 0, 0, side, side)
+        base.recycle()
+        // 定点数混合：0.85 / 0.15 → 217 / 38（和 255，避免逐像素浮点）
+        for (i in a.indices) {
+            val x = a[i]
+            val y = b[i]
+            val r = (((x shr 16) and 0xFF) * 217 + ((y shr 16) and 0xFF) * 38) shr 8
+            val g = (((x shr 8) and 0xFF) * 217 + ((y shr 8) and 0xFF) * 38) shr 8
+            val bl = ((x and 0xFF) * 217 + (y and 0xFF) * 38) shr 8
+            a[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+        hi.setPixels(a, 0, side, 0, 0, side, side)
     }
 
     /** 按 "w:h" 居中裁切；比例非法或已是目标比例时返回原图。 */
@@ -347,21 +437,22 @@ class NpuImageEngine(private val context: Context) {
         return sqrt(-2.0 * ln(u1)) * Math.cos(2.0 * Math.PI * u2)
     }
 
-    private fun ddimStep(x: FloatArray, eps: FloatArray, t: Int, tPrev: Int) {
-        val acT = SCHED.alphasCumprod[t]
-        // 末步沿用 diffusers 的 final_alpha_cumprod（= alphas_cumprod[0]），保证与参考实现一致
-        val acPrev = SCHED.alphasCumprod[if (tPrev < 0) 0 else tPrev]
-        val sqrtAcT = sqrt(acT)
-        val sqrtOneMinusT = sqrt(1.0 - acT)
-        val sqrtPrev = sqrt(acPrev)
-        val sqrtOneMinusPrev = sqrt(1.0 - acPrev)
-        // **不做 clip_sample**：SD1.5 的 scheduler_config 里 clip_sample=false。
-        // 截断 x0 到 [-1,1] 会削掉高光与暗部、让画面发闷（早期版本误开过，
-        // 逐元素对比 corr 只有 0.81）。
-        for (i in x.indices) {
-            val x0 = (x[i] - sqrtOneMinusT * eps[i]) / sqrtAcT
-            x[i] = (sqrtPrev * x0 + sqrtOneMinusPrev * eps[i]).toFloat()
-        }
+    /**
+     * CFG rescale：把数据预测的方差拉回 latent 的水平。
+     *
+     * 高 cfg 时 `eps_u + s(eps_c - eps_u)` 会把 x0 推出训练分布，表现为颜色过饱和、
+     * 皮肤发塑料光。按 [amount] 的强度把 x0 的标准差插值到 x 的标准差即可压回。
+     */
+    private fun rescale(x0: FloatArray, x: FloatArray, amount: Float) {
+        var m0 = 0.0
+        var m1 = 0.0
+        for (v in x0) m0 += v.toDouble() * v
+        for (v in x) m1 += v.toDouble() * v
+        val s0 = sqrt(m0 / x0.size)
+        val s1 = sqrt(m1 / x.size)
+        if (s0 < 1e-6 || s1 < 1e-6) return
+        val f = ((1f - amount) + amount * (s1 / s0)).toFloat()
+        for (i in x0.indices) x0[i] *= f
     }
 
     // ---- 释放 ---------------------------------------------------------------
@@ -391,11 +482,22 @@ class NpuImageEngine(private val context: Context) {
         }
     }
 
+    /** 采样器：DDIM 保留用于 A/B 与复现旧图；默认 DPM++ 2M。 */
+    enum class Sampler { DDIM, DPMPP_2M }
+
+    private fun samplerOf(name: String?): Sampler =
+        if (name?.lowercase()?.contains("ddim") == true) Sampler.DDIM else Sampler.DPMPP_2M
+
+    /** 采样计划：模型输入的时间步 + 与之对应的连续 sigma。 */
+    private class Plan(val ts: FloatArray, val sigma: DoubleArray) {
+        val steps: Int get() = ts.size
+    }
+
     /**
      * SD1.5 的噪声调度（scaled_linear beta，1000 步）。
      *
-     * 只实现 DDIM（eta=0）——它不需要额外的状态历史，数值稳定，
-     * 20 步出图质量与 PNDM 基本一致。
+     * DDIM 与 DPM++ 共用同一张 alphas_cumprod 表：sigma = sqrt((1-ā)/ā)、alpha = sqrt(ā)，
+     * 两者在 VP 参数化下完全等价，只是时间步取法不同。
      */
     private object SCHED {
         const val initNoiseSigma = 1.0
@@ -416,6 +518,12 @@ class NpuImageEngine(private val context: Context) {
             ac
         }
 
+        /** t 处的 sigma（t = 0 最干净，999 最噪） */
+        fun sigmaAt(t: Int): Double {
+            val ac = alphasCumprod[t.coerceIn(0, 999)]
+            return sqrt((1.0 - ac) / ac)
+        }
+
         /**
          * DDIM 的 leading 间隔 + `steps_offset=1`（SD1.5 的 scheduler_config 就是这个值）。
          *
@@ -428,5 +536,57 @@ class NpuImageEngine(private val context: Context) {
         }
 
         private const val STEPS_OFFSET = 1
+
+        fun plan(steps: Int, sampler: Sampler): Plan {
+            if (sampler == Sampler.DDIM) {
+                val t = timesteps(steps)
+                return Plan(
+                    FloatArray(t.size) { t[it].toFloat() },
+                    DoubleArray(t.size) { sigmaAt(t[it]) },
+                )
+            }
+            return karrasPlan(steps)
+        }
+
+        /**
+         * Karras 噪声表：σ_i = (σmax^(1/ρ) + i/(n-1)·(σmin^(1/ρ) − σmax^(1/ρ)))^ρ，ρ=7。
+         *
+         * 与线性间隔相比，它在低噪段（细节成形）放更多步、高噪段少放，是 SD1.5 上
+         * DPM++ 的推荐搭配。sigma 是连续量，时间步用 alphas_cumprod 反查并线性插值，
+         * 保证模型看到的噪声水平与积分器一致。
+         */
+        private fun karrasPlan(steps: Int): Plan {
+            val rho = 7.0
+            val sMax = sigmaAt(999)
+            val sMin = sigmaAt(0)
+            val a = Math.pow(sMax, 1.0 / rho)
+            val b = Math.pow(sMin, 1.0 / rho)
+            val ts = FloatArray(steps)
+            val sig = DoubleArray(steps)
+            for (i in 0 until steps) {
+                val s = Math.pow(a + (b - a) * i / (steps - 1), rho)
+                sig[i] = s
+                ts[i] = tForSigma(s)
+            }
+            return Plan(ts, sig)
+        }
+
+        /** sigma → 连续时间步：ac = 1/(1+σ²)，在 alphas_cumprod 上反查并线性插值。 */
+        private fun tForSigma(sigma: Double): Float {
+            val ac = 1.0 / (1.0 + sigma * sigma)
+            var lo = 0
+            var hi = 999
+            while (lo < hi) {
+                val mid = (lo + hi) / 2
+                if (alphasCumprod[mid] > ac) lo = mid + 1 else hi = mid
+            }
+            val i1 = lo.coerceIn(0, 999)
+            val i0 = (i1 - 1).coerceAtLeast(0)
+            val a0 = alphasCumprod[i0]
+            val a1 = alphasCumprod[i1]
+            if (i1 == i0 || a0 == a1) return i1.toFloat()
+            val u = ((ac - a0) / (a1 - a0)).coerceIn(0.0, 1.0)
+            return (i0 + u).toFloat()
+        }
     }
 }

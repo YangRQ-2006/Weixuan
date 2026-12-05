@@ -39,14 +39,20 @@ internal object AgentImageToolCatalog {
                                         "understands English, so a Chinese prompt is silently dropped and the " +
                                         "picture will not match what you describe. Translate the user's Chinese " +
                                         "request into a concise English prompt yourself, then call this tool " +
-                                        "with the English text."),
+                                        "with the English text. Keep it under 40 words (~75 tokens): the text " +
+                                        "encoder is fixed at 77 tokens and anything beyond is cut off. " +
+                                        "Good shape: subject + action + setting + lighting + lens/style " +
+                                        "(e.g. \"a red fox curled asleep in fresh snow, pine forest at dawn, " +
+                                        "soft rim light, 85mm photo, shallow depth of field\")."),
                             )
                             .put(
                                 "negative_prompt",
                                 JSONObject()
                                     .put("type", "string")
                                     .put("maxLength", 500)
-                                    .put("description", "Optional things to avoid (e.g. blurry, watermark, extra fingers)."),
+                                    .put("description", "Optional things to avoid (e.g. blurry, watermark, extra fingers). " +
+                                        "Omit to use the built-in quality negative prompt; pass \"none\" " +
+                                        "to run with no negative prompt at all."),
                             )
                             .put(
                                 "upscale",
@@ -81,8 +87,9 @@ internal object AgentImageToolCatalog {
                                 JSONObject()
                                     .put("type", "integer")
                                     .put("minimum", 4)
-                                    .put("maximum", 30)
-                                    .put("description", "Sampling steps; default 20. Fewer steps are faster but coarser."),
+                                    .put("maximum", 40)
+                                    .put("description", "Sampling steps; default 24. Fewer steps are faster but coarser. " +
+                                        "28-32 only pays off for dense detail; beyond 32 the gain is invisible."),
                             )
                             .put(
                                 "cfg_scale",
