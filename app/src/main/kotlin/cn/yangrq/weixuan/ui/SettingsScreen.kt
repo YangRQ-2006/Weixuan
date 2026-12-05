@@ -45,6 +45,7 @@ import cn.yangrq.weixuan.ui.components.LanguagePreference
 import cn.yangrq.weixuan.ui.components.MiuixDialogActions
 import cn.yangrq.weixuan.ui.components.MiuixScaffoldPage
 import cn.yangrq.weixuan.ui.navigation.AppRoute
+import cn.yangrq.weixuan.updater.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +78,9 @@ private fun SettingsPageContent(
     val capabilities = rememberDeviceCapabilities()
     val enhancementHistory = remember(context.applicationContext) { EnhancementSettingsHistory(context) }
     var hasConnectedFramework by remember { mutableStateOf(enhancementHistory.hasConnected) }
+    // 版本更新对话框：入口在「关于」组，打开即自动查一次。
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    val appVersion = remember { AppUpdater.installedVersion(context) }
 
     // 悬浮窗权限状态：授权后从系统设置返回时（ON_RESUME）刷新。
     var overlayGranted by remember {
@@ -707,6 +711,25 @@ private fun SettingsPageContent(
                 EtaPreferenceGroupTitle(stringResource(R.string.xuan_section_chronicle))
                 EtaPreferenceGroup {
                     EtaArrowPreference(
+                        title = "检查更新",
+                        summary = "从 GitHub Release 下载新版 APK，支持断点续传",
+                        startAction = {
+                            EtaPreferenceIcon(
+                                glyph = XuanGlyphType.Terminal,
+                                tint = EtaPreferenceColors.Green,
+                            )
+                        },
+                        endActions = {
+                            Text(
+                                text = "v$appVersion",
+                                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            )
+                        },
+                        onClick = { showUpdateDialog = true },
+                    )
+                    EtaPreferenceDivider()
+                    EtaArrowPreference(
                         title = stringResource(R.string.ui_source_code_740296),
                         startAction = {
                             EtaPreferenceIcon(
@@ -733,6 +756,9 @@ private fun SettingsPageContent(
             }
         }
 
+    if (showUpdateDialog) {
+        AppUpdateDialog(onDismiss = { showUpdateDialog = false })
+    }
 }
 
 // ── 系统化确认对话框 ─────────────────────────────────────────────────────────

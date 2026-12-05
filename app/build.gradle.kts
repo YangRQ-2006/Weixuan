@@ -109,6 +109,8 @@ android {
         //   Karras 采样、CFG rescale、默认负向词、ESRGAN 混合；小米超级岛接入；
         //   聊天 KaTeX 公式、代码块折行、待办勾选、Markdown 预览、按句朗读；
         //   上下文压缩复用主会话前缀、wait_for_text 节流、小幅滚动。
+        // 0.0.8 的改动暂不单独发版：权重下载与在线更新并入 0.0.7 的安装包
+        //   （同一版本替换发布资产，见 CHANGELOG v0.0.7 的第二批条目）。
         versionCode = 7
         versionName = "0.0.7"
 

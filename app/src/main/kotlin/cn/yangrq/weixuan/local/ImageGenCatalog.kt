@@ -11,20 +11,26 @@ import java.io.File
  *  · 生图模型 = 一组按固定 shape 预编译的 QNN context（TE + UNet + VAE），由 [NpuImageEngine]
  *    整体加载，缺一个文件就整条链路不可用
  *
- * 所以这里不用 `LocalCatalogModel` 的单文件 + DownloadManager 模型：生图权重是端上
- * `qairt-converter` + `qnn-context-binary-generator` 现场转出来的（v81 架构），
- * 没有可直链的分发源，市场页对它的职责是「**发现 · 体检 · 说明**」，
- * 而不是下载——文件状态按真实字节数逐个核对，缺哪个直接写出来。
+ * 权重本身是端上 `qairt-converter` + `qnn-context-binary-generator` 现场转出来的（v81 架构），
+ * 没有官方分发源；0.0.8 起由本项目在 GitHub 上单独维护一个**模型 Release**
+ * （`npu-models-v1`，`--latest=false`，和 App 版本发版完全隔离），
+ * 市场页对它负责「**发现 · 下载 · 体检 · 说明**」四件事：
+ * 四个文件按精确字节数核对，缺哪个、下到哪一步都直接写出来。
  */
 data class ImageGenFile(
     val name: String,
-    /** 预期体积（MB），用于判断「文件在但没传完」。 */
-    val sizeMb: Long,
+    /** 精确字节数，以 Release 资产为准；缺失判定与进度计算都用它。 */
+    val bytes: Long,
     /** 该文件对应的子网，展示用。 */
     val role: String,
     /** 可选件：缺了不影响 512 出图，只是少一项能力（当前只有超分）。 */
     val optional: Boolean = false,
-)
+    /** 发布资产的 SHA-256；空串表示不校验（旧文件兼容）。 */
+    val sha256: String = "",
+) {
+    /** 展示用的整数 MB。 */
+    val sizeMb: Long get() = bytes / 1024 / 1024
+}
 
 data class ImageGenModel(
     val id: String,
@@ -69,6 +75,19 @@ object ImageGenCatalog {
     private const val GRAPH_UNET = "unet_f16p"
     private const val GRAPH_VAE = "vae16"
 
+    /** 权重 Release：与 App 版本分别维护，`--latest=false`，不会被版本更新逻辑选中。 */
+    const val ASSET_TAG = "npu-models-v1"
+    const val REPO = "YangRQ-2006/Weixuan"
+    const val ASSET_BASE = "https://github.com/$REPO/releases/download/$ASSET_TAG"
+
+    /** 下载批次的 key（模型市场按它读进度）。必装件与超分件分开管理。 */
+    fun batchKey(modelId: String): String = "img:$modelId"
+
+    /** 超分件单独一条下载：105MB 的可选件不该和 2GB 主权重绑在一起。 */
+    fun upscalerBatchKey(modelId: String): String = "img:$modelId:esr"
+
+    fun assetUrl(file: ImageGenFile): String = "$ASSET_BASE/${file.name}"
+
     val MODELS: List<ImageGenModel> = listOf(
         ImageGenModel(
             id = "sd15-npu-512",
@@ -82,11 +101,32 @@ object ImageGenCatalog {
                 "注意：与语言模型互斥——出图前自动停 LLM 腾出 2GB，出图后自动恢复。",
             resolution = 512,
             files = listOf(
-                ImageGenFile("unet.bin", 1652, "UNet · DreamShaper 8 去噪"),
-                ImageGenFile("text_encoder.bin", 237, "CLIP 文本编码"),
-                ImageGenFile("vae.bin", 118, "VAE 解码"),
+                ImageGenFile(
+                    name = "unet.bin",
+                    bytes = 1_732_532_912L,
+                    role = "UNet · DreamShaper 8 去噪",
+                    sha256 = "eee660edde16536f502598596c9ce8a3b893743301cd20ca65626b5e2f4d8f60",
+                ),
+                ImageGenFile(
+                    name = "text_encoder.bin",
+                    bytes = 248_808_120L,
+                    role = "CLIP 文本编码",
+                    sha256 = "e32cd0763f4e60d10982b502f8fc1bd70c8426dd3fadbf7c595b12f30e19ba27",
+                ),
+                ImageGenFile(
+                    name = "vae.bin",
+                    bytes = 124_079_576L,
+                    role = "VAE 解码",
+                    sha256 = "17e973d53b10d6cbfa99999e35e610217e649e19222fad5cef8e76a164d9e74f",
+                ),
                 // 可选：装了才能出 1024 / 2048
-                ImageGenFile("esrgan.bin", 100, "Real-ESRGAN x4 超分", optional = true),
+                ImageGenFile(
+                    name = "esrgan.bin",
+                    bytes = 104_588_376L,
+                    role = "Real-ESRGAN x4 超分",
+                    optional = true,
+                    sha256 = "40d587de5fd874659dbc0c9ba1d3eeb505d703c54bd1722b730220b365880163",
+                ),
             ),
             backend = "Hexagon HTP v81",
             stepSeconds = 0.62f,
@@ -101,16 +141,41 @@ object ImageGenCatalog {
     /**
      * 逐文件体检。
      *
-     * 判定「完整」的门槛取预期体积的 95%：context 的实际字节数与转换参数有关，
-     * 用等值比较会误报；95% 既能拦住传到一半（传输中断通常只写了几百 MB），
-     * 又不会因为版本差几百 KB 就判失败。
+     * 门槛取 98%：正常下载走完是**精确字节数**，只有旧版本转换、体积差几百 KB 的
+     * 历史文件才需要容差；真传到一半中断的体积差得远，一定判不完整。
      */
     fun inspect(context: Context, model: ImageGenModel): List<ImageGenFileState> {
         val dir = dir(context)
         return model.files.map { f ->
             val bytes = File(dir, f.name).let { if (it.isFile) it.length() else 0L }
-            val expect = f.sizeMb * 1024L * 1024L
-            ImageGenFileState(f, bytes, bytes > 0 && bytes >= expect * 95 / 100)
+            val complete = bytes > 0 && (f.bytes <= 0 || bytes >= f.bytes * 98 / 100)
+            ImageGenFileState(f, bytes, complete)
+        }
+    }
+
+    /** 缺失的文件（可选件也算，`includeOptional=false` 时只返回必装件）。 */
+    fun missing(
+        context: Context,
+        model: ImageGenModel,
+        includeOptional: Boolean = true,
+    ): List<ImageGenFile> {
+        val states = inspect(context, model).associateBy { it.file.name }
+        return model.files
+            .filter { includeOptional || !it.optional }
+            .filter { states[it.name]?.complete != true }
+    }
+
+    /** 把模型文件翻译成下载任务（URL 指向 Release 资产，镜像由下载器测速决定）。 */
+    fun specs(context: Context, model: ImageGenModel, files: List<ImageGenFile>): List<AssetSpec> {
+        val dir = dir(context)
+        return files.map { f ->
+            AssetSpec(
+                name = f.name,
+                url = assetUrl(f),
+                bytes = f.bytes,
+                sha256 = f.sha256,
+                target = File(dir, f.name),
+            )
         }
     }
 

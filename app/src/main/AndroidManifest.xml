@@ -25,6 +25,8 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 应用内更新：从 GitHub Release 下载的 APK 交给系统安装器 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <permission
         android:name="cn.yangrq.weixuan.permission.CONTROL_ACCESSIBILITY_PROTECTION"
@@ -175,6 +177,17 @@
             android:exported="true"
             android:grantUriPermissions="false"
             android:permission="android.permission.MANAGE_ACCESSIBILITY" />
+
+        <!-- 应用内更新：把下载好的 APK 以 content:// 递给系统安装器（file:// 在 7.0+ 会抛 FileUriExposed） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="cn.yangrq.weixuan.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
     </application>
 
 </manifest>

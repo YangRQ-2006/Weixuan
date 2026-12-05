@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import cn.yangrq.weixuan.local.AssetBatchState
+import cn.yangrq.weixuan.local.AssetDownloads
+import cn.yangrq.weixuan.local.AssetStatus
 import cn.yangrq.weixuan.local.DownloadState
 import cn.yangrq.weixuan.local.ImageGenCatalog
 import cn.yangrq.weixuan.local.ImageGenFileState
@@ -92,6 +96,9 @@ internal fun ModelMarketScreen(
     /** 生图模型逐文件体检（id → 文件状态）。与语言模型的下载状态是两套东西，分开存。 */
     var imageFiles by remember { mutableStateOf(mapOf<String, List<ImageGenFileState>>()) }
     var detailImageModel by remember { mutableStateOf<ImageGenModel?>(null) }
+
+    /** 生图权重走自研下载器（断点续传 + 换源），进度从全局状态流里取。 */
+    val assetStates by AssetDownloads.states.collectAsState()
 
     /** 读一次下载状态。DownloadManager 查询与文件探测都放 IO，避免主线程轮询拖慢滑动。 */
     suspend fun refresh() {
@@ -178,6 +185,45 @@ internal fun ModelMarketScreen(
         }
     }
 
+    /**
+     * 生图权重下载：缺什么下什么。
+     *
+     * [includeOptional] 区分两类：主权重（unet + TE + VAE，2GB）与超分（105MB 可选件），
+     * 在列表里是两条独立条目，各自有进度与暂停，互不牵连。
+     */
+    fun startImageDownload(model: ImageGenModel, includeOptional: Boolean = false) {
+        scope.launch {
+            val missing = withContext(Dispatchers.IO) {
+                ImageGenCatalog.missing(appContext, model, includeOptional = includeOptional)
+            }
+            val key = if (includeOptional) {
+                ImageGenCatalog.upscalerBatchKey(model.id)
+            } else {
+                ImageGenCatalog.batchKey(model.id)
+            }
+            if (missing.isEmpty()) {
+                message = if (includeOptional) "超分件已就位" else "${model.title} 主权重已齐全"
+                refresh()
+                return@launch
+            }
+            val specs = ImageGenCatalog.specs(appContext, model, missing)
+            AssetDownloads.start(key, model.title, specs)
+            message = "开始下载 ${missing.joinToString("、") { it.name }}" +
+                "（${fmtSize(missing.sumOf { it.bytes } / 1024 / 1024)}），测速后择优"
+            refresh()
+        }
+    }
+
+    fun cancelImageDownload(model: ImageGenModel, includeOptional: Boolean = false) {
+        val key = if (includeOptional) {
+            ImageGenCatalog.upscalerBatchKey(model.id)
+        } else {
+            ImageGenCatalog.batchKey(model.id)
+        }
+        AssetDownloads.cancel(key)
+        message = "已暂停（保留已下载部分，点按续传）"
+    }
+
     MiuixScaffoldPage(title = "模型市场", onBack = onBack) {
         // ── 主推：单独一张大卡 ────────────────────────────────────────
         recommended?.let { model ->
@@ -231,8 +277,23 @@ internal fun ModelMarketScreen(
                         ImageModelRow(
                             model = model,
                             files = imageFiles[model.id].orEmpty(),
+                            batch = assetStates[ImageGenCatalog.batchKey(model.id)],
+                            onDownload = { startImageDownload(model, includeOptional = false) },
+                            onCancel = { cancelImageDownload(model, includeOptional = false) },
                             onShowDetail = { detailImageModel = model },
                         )
+                        // 超分件单独一行：105MB 的可选件不该混进 2GB 主语权重的进度里。
+                        val upscaler = imageFiles[model.id].orEmpty().firstOrNull { it.file.optional }
+                        if (upscaler != null) {
+                            EtaPreferenceDivider()
+                            UpscalerRow(
+                                model = model,
+                                state = upscaler,
+                                batch = assetStates[ImageGenCatalog.upscalerBatchKey(model.id)],
+                                onDownload = { startImageDownload(model, includeOptional = true) },
+                                onCancel = { cancelImageDownload(model, includeOptional = true) },
+                            )
+                        }
                     }
                 }
             }
@@ -277,7 +338,9 @@ internal fun ModelMarketScreen(
             Text(
                 text = "共 ${LocalModelCatalog.MODELS.size} 个语言模型、" +
                     "${ImageGenCatalog.MODELS.size} 个生图模型。语言模型权重来自各自官方仓库，" +
-                    "本应用只提供下载链接；生图模型为端侧转换的 QNN context，长按条目可查看文件体检详情。",
+                    "本应用只提供下载链接；生图模型为端侧转换的 QNN context，权重托管在本项目的" +
+                    " GitHub Release（${ImageGenCatalog.ASSET_TAG}），下载自动测速、断点续传并校验 SHA-256，" +
+                    "长按条目可查看文件体检详情。",
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -559,45 +622,60 @@ private fun MarketModelRow(
 }
 
 /**
- * 生图模型行：没有下载动作——生图权重是端上转换的 QNN context，市场页只管「体检 + 说明」。
+ * 生图模型行（主权重）：点按 = 下载 / 暂停，长按 = 体检详情。
  *
- * 右侧状态直接回答用户唯一关心的问题：这套权重现在能不能出图。
- * 未就位时不写"下载"，而写"缺文件"——因为它确实下不到，点开详情才看得到缺哪个、该放哪。
+ * 只负责必装三件套（unet + TE + VAE）。超分是可选件，单独一行，见 [UpscalerRow]。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImageModelRow(
     model: ImageGenModel,
     files: List<ImageGenFileState>,
+    batch: AssetBatchState?,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
     onShowDetail: () -> Unit,
 ) {
-    val installed = files.isNotEmpty() && files.filterNot { it.file.optional }.all { it.complete }
-    val hasUp = files.any { it.file.optional && it.complete }
-    val present = files.count { it.bytes > 0 && !it.file.optional }
-    val required = files.count { !it.file.optional }
+    val requiredFiles = files.filterNot { it.file.optional }
+    val active = batch?.active == true
+    val installed = requiredFiles.isNotEmpty() && requiredFiles.all { it.complete }
+    val present = requiredFiles.count { it.bytes > 0 }
+    val required = requiredFiles.size
     EtaPreferenceRow(
         title = null,
         interaction = Modifier.combinedClickable(
-            onClick = onShowDetail,
+            onClick = if (active) onCancel else onDownload,
             onLongClick = onShowDetail,
         ),
         startAction = {
             EtaPreferenceIcon(
-                glyph = XuanGlyphType.Image,
+                glyph = if (installed) XuanGlyphType.Image else XuanGlyphType.Download,
                 tint = if (installed) EtaPreferenceColors.Green else EtaPreferenceColors.Blue,
             )
         },
         endActions = {
             Text(
-                text = if (installed) "已就位" else "缺文件",
+                text = when {
+                    active -> "暂停"
+                    batch?.status == AssetStatus.FAILED -> "重试"
+                    batch?.status == AssetStatus.CANCELLED -> "续传"
+                    installed -> "已就位"
+                    else -> "下载"
+                },
                 style = MiuixTheme.textStyles.body2,
-                color = if (installed) {
-                    EtaPreferenceColors.Green
-                } else {
-                    XuanColors.cinnabar
+                color = when {
+                    active -> XuanColors.cinnabar
+                    installed -> EtaPreferenceColors.Green
+                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                 },
             )
         },
+        bottomAction = if (active) {
+            {
+                Spacer(Modifier.height(6.dp))
+                DownloadBar(batch?.progress ?: 0f)
+            }
+        } else null,
         titleContent = {
             Text(
                 text = model.title,
@@ -607,12 +685,100 @@ private fun ImageModelRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val second = when {
+                active && batch != null -> buildString {
+                    append("下载中 ").append((batch.progress * 100).toInt()).append("% · ")
+                    append(batch.fileIndex).append('/').append(batch.fileCount).append(' ')
+                    append(batch.fileName).append(" · ")
+                    append(fmtSize(batch.downloadedBytes / 1024 / 1024)).append(" / ")
+                    append(fmtSize(batch.totalBytes / 1024 / 1024))
+                    if (batch.mirror.isNotBlank()) append(" · ").append(batch.mirror)
+                }
+                batch?.status == AssetStatus.FAILED -> "下载失败：${batch.message}"
+                installed -> "${fmtSize(model.sizeMb)} · ${model.resolution}² · DPM++ 2M"
+                batch?.status == AssetStatus.CANCELLED ->
+                    "已暂停 ${fmtSize(batch.downloadedBytes / 1024 / 1024)} / " +
+                        "${fmtSize(batch.totalBytes / 1024 / 1024)} · 点按续传"
+                else -> "${fmtSize(model.sizeMb)} · $present/$required 个文件已就位 · 点按下载"
+            }
             Text(
-                text = if (installed) {
-                    "${fmtSize(model.sizeMb)} · ${model.resolution}²" +
-                        (if (hasUp) " · 可出 2048" else " · 超分未装")
-                } else {
-                    "${model.resolution}×${model.resolution} · $present/$required 个文件已就位"
+                text = second,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
+
+/**
+ * 超分件单独一行：可选、体积小、有独立进度。
+ *
+ * 为什么拆出来：主权重 2GB 与 105MB 的超分混在一个批次里，用户想只要 512 出图时
+ * 没法跳过超分；分开之后「先跑起来」和「补超分」是两次独立决定。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UpscalerRow(
+    model: ImageGenModel,
+    state: ImageGenFileState,
+    batch: AssetBatchState?,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val active = batch?.active == true
+    EtaPreferenceRow(
+        title = null,
+        interaction = Modifier.combinedClickable(onClick = if (active) onCancel else onDownload),
+        startAction = {
+            EtaPreferenceIcon(
+                glyph = if (state.complete) XuanGlyphType.Image else XuanGlyphType.Download,
+                tint = if (state.complete) EtaPreferenceColors.Green else EtaPreferenceColors.Blue,
+            )
+        },
+        endActions = {
+            Text(
+                text = when {
+                    active -> "暂停"
+                    batch?.status == AssetStatus.FAILED -> "重试"
+                    batch?.status == AssetStatus.CANCELLED -> "续传"
+                    state.complete -> "已安装"
+                    else -> "下载"
+                },
+                style = MiuixTheme.textStyles.body2,
+                color = when {
+                    active -> XuanColors.cinnabar
+                    state.complete -> EtaPreferenceColors.Green
+                    else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                },
+            )
+        },
+        bottomAction = if (active) {
+            {
+                Spacer(Modifier.height(6.dp))
+                DownloadBar(batch?.progress ?: 0f)
+            }
+        } else null,
+        titleContent = {
+            Text(
+                text = "Real-ESRGAN x4 超分",
+                style = MiuixTheme.textStyles.body1,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurfaceContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when {
+                    active && batch != null -> "下载中 " +
+                        "${(batch.progress * 100).toInt()}% · " +
+                        fmtSize(batch.downloadedBytes / 1024 / 1024) + " / " +
+                        fmtSize(batch.totalBytes / 1024 / 1024) +
+                        (batch.mirror.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+                    batch?.status == AssetStatus.FAILED -> "下载失败：${batch.message}"
+                    state.complete -> "${fmtSize(state.file.sizeMb)} · 已安装，可出 1024 / 2048"
+                    else -> "可选 · ${fmtSize(state.file.sizeMb)} · 装了才能出 1024 / 2048"
                 },
                 style = MiuixTheme.textStyles.body2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
