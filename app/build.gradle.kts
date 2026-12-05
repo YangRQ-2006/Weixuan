@@ -105,8 +105,12 @@ android {
         //   跑在 Hexagon NPU 上（UNet/TE/VAE 三个 context）、Real-ESRGAN x4 超分补齐
         //   1024/2048 清晰度、出图比例裁切、聊天内图片预览与全屏保存、
         //   设置 → 器量 → 生图（清晰度/比例），并修掉 SD1.5 的 DDIM 采样误差。
-        versionCode = 6
-        versionName = "0.0.6"
+        // 0.0.7：本轮主题为「生图质量与小窗/表达式」——生图换 DreamShaper 8 + DPM++ 2M
+        //   Karras 采样、CFG rescale、默认负向词、ESRGAN 混合；小米超级岛接入；
+        //   聊天 KaTeX 公式、代码块折行、待办勾选、Markdown 预览、按句朗读；
+        //   上下文压缩复用主会话前缀、wait_for_text 节流、小幅滚动。
+        versionCode = 7
+        versionName = "0.0.7"
 
         // GenieX 本地推理 SDK 仅提供 arm64-v8a 原生库，同时收敛 APK 体积。
         ndk {
