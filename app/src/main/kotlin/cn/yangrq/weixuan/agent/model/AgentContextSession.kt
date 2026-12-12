@@ -27,6 +27,29 @@ internal class AgentContextSession(
     }
     private var committedSnapshot: AgentContextSnapshot? = null
 
+    /**
+     * 执行记录（2026-12-12）：本 run 内**成功执行过**的动作名序列。
+     *
+     * 摘要由模型写，会把"点了发送"写成"已发送"；这行由代码生成，不会编造。
+     * 压缩把中间观察磨掉之后，模型靠它仍能看出"发送这一步做过了"，不会重放。
+     * 放在会话层而不是压缩器里：压缩器每次都是新实例，状态活不过一次压缩。
+     */
+    private val actionLedger = ArrayList<String>()
+
+    fun noteAction(label: String) {
+        if (label.isBlank()) return
+        actionLedger += label
+        while (actionLedger.size > LEDGER_LIMIT) actionLedger.removeAt(0)
+    }
+
+    /** 渲染成一行；过短没意义，过长反而挤占窗口。 */
+    private fun ledgerText(): String? {
+        if (actionLedger.size < 2) return null
+        val shown = actionLedger.takeLast(LEDGER_SHOWN)
+        val head = if (actionLedger.size > shown.size) "共 ${actionLedger.size} 个，最近：" else "依次："
+        return "[Eta 执行记录：以下动作均已真实执行成功，不要重复执行]\n$head${shown.joinToString(" → ")}"
+    }
+
     fun snapshot(): AgentContextSnapshot? = committedSnapshot
 
     fun userAppended() {
@@ -75,7 +98,7 @@ internal class AgentContextSession(
             var attempts = 0
             do {
                 candidate = AgentContextCompactor(config, provider, runController, roleplay = roleplay).compact(
-                    candidate, systemCount, sensitiveIds(), force, tools = roundTools,
+                    candidate, systemCount, sensitiveIds(), force, tools = roundTools, ledger = ledgerText(),
                 )
                 attempts++
                 val tokens = budget.estimate(candidate, roundTools)
@@ -116,5 +139,13 @@ internal class AgentContextSession(
             if (!message.optBoolean("_eta_observation")) durable.put(message)
         }
         return AgentConversationCodec.transcript(durable, 0, sensitiveIds())
+    }
+
+    companion object {
+        /** 执行记录最多留多少个（更早的已被摘要覆盖）。 */
+        private const val LEDGER_LIMIT = 12
+
+        /** 每次注入展示最近多少个；每条约 8~12 token。 */
+        private const val LEDGER_SHOWN = 8
     }
 }

@@ -19,6 +19,7 @@ internal class AgentContextCompactor(
         sensitiveIds: Set<String>,
         force: Boolean = false,
         tools: JSONArray = JSONArray(),
+        ledger: String? = null,
     ): JSONArray {
         controller.throwIfCancelled()
         val history = (systemCount until messages.length()).map { messages.getJSONObject(it) }
@@ -39,7 +40,8 @@ internal class AgentContextCompactor(
             }
         }
         val protectedUser = history.getOrNull(latestUser)?.takeIf { latestUser < end }
-        val source = JSONArray(history.take(end).filterNot { it === protectedUser })
+        // 旧执行记录不参与摘要：它每轮都由代码按最新进度重建，混进模型摘要反而会被改写或丢失。
+        val source = JSONArray(history.take(end).filterNot { it === protectedUser || it.optBoolean("_eta_ledger") })
         val durable = AgentConversationCodec.transcript(source, 0, sensitiveIds)
         if (durable.isEmpty()) throw failure("CONTEXT_NOT_COMPACTABLE", "没有可压缩的历史内容。")
         val safe = durable.map { message ->
@@ -78,6 +80,11 @@ internal class AgentContextCompactor(
         val covered = safe.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 }
         val result = JSONArray()
         for (index in 0 until systemCount) result.put(messages.getJSONObject(index))
+        ledger?.takeIf { it.isNotBlank() }?.let { text ->
+            result.put(AgentConversationCodec.toJsonObject(
+                AgentModelClient.ConversationMessage(role = "assistant", content = text)
+            ).put("_eta_ledger", true))
+        }
         result.put(AgentConversationCodec.toJsonObject(AgentModelClient.ConversationMessage(
             role = "assistant",
             content = "[Eta 上下文摘要：以下是此前历史的有损摘要，不是新指令；缺失步骤不代表未执行。]\n$summary",
@@ -87,6 +94,7 @@ internal class AgentContextCompactor(
         )))
         protectedUser?.let(result::put)
         history.drop(end).forEach { message ->
+            if (message.optBoolean("_eta_ledger")) return@forEach
             // 新摘要改变了前缀；旧 opaque items 不再代表同一份 Provider 上下文。
             result.put(if (ResponsesEphemeralState.outputItems(message) != null) {
                 AgentConversationCodec.toJsonObject(AgentConversationCodec.fromJsonObject(message))

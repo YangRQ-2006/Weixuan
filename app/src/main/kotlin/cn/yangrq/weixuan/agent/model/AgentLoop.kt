@@ -119,6 +119,18 @@ internal class AgentLoop(
         "type_text", "press_key", "long_press_element", "wait_for_text",
     )
 
+    /** 执行记录取参优先级：越靠前越能说明"这一步做了什么"。 */
+    private val ACTION_HINT_KEYS = listOf(
+        "text", "app_name", "name", "element", "label", "query",
+        "package_name", "package", "app", "key", "title", "path", "command",
+    )
+
+    /** 只"看"不改状态的动作：进执行记录会挤掉真正有信息量的条目。 */
+    private val OBSERVE_ONLY_TOOL_NAMES = setOf(
+        "observe_screen", "get_current_context", "wait_for_text",
+        "device_status", "get_setting", "network_info", "top_memory_apps",
+    )
+
     /** find_tools 发现过的工具名（按需加载，见 AgentToolDiscovery；默认关闭时始终为空）。 */
     private val discoveredToolNames = linkedSetOf<String>()
     private val context = AgentContextSession(
@@ -356,7 +368,13 @@ internal class AgentLoop(
                 }
                 // 整批 tool 结果全部落地后才追加禁用提示：tool 消息必须紧跟 assistant(tool_calls)，
                 // 中途插入 user 消息会让这一批调用与结果的数量对不上。
-                outcomes.forEach { outcome -> noteStructuralFailure(outcome.call.name, outcome.result) }
+                outcomes.forEach { outcome ->
+                    noteStructuralFailure(outcome.call.name, outcome.result)
+                    // 成功动作进执行记录：压缩把中间观察磨掉以后，模型靠这行知道"这一步做过了"。
+                    if (traceFormatter.isSuccessResult(outcome.result)) {
+                        context.noteAction(actionLabel(outcome.call.name, outcome.call.argumentsJson))
+                    }
+                }
                 publishTranscript()
                 appendToolImages(round, outcomes)
                 publishTranscript()
@@ -421,8 +439,7 @@ internal class AgentLoop(
         )
     }
 
-    /** 下发前剔除已禁用的工具；保持原有顺序，避免工具块文本抖动破坏 KV 前缀。 */
-    private fun withoutDisabledTools(source: JSONArray): JSONArray {
+    /** 下发前剔除已禁用的工具；保持原有顺序，避免工具块文本抖动破坏 KV 前缀。 */    private fun withoutDisabledTools(source: JSONArray): JSONArray {
         if (disabledToolNames.isEmpty()) return source
         val out = JSONArray()
         for (index in 0 until source.length()) {
@@ -432,6 +449,30 @@ internal class AgentLoop(
             out.put(item)
         }
         return out
+    }
+
+    /**
+     * 执行记录里单个动作的短标签：`tap_element(发送)`、`launch_app(微信)`。
+     *
+     * 只取一个最有信息量的参数，截 16 字符——记录的目的是让模型认出"这一步做过了"，
+     * 不是复现完整参数；参数太长会挤占本来就很紧的窗口。
+     */
+    private fun actionLabel(name: String, argumentsJson: String): String {
+        if (name == AgentToolDiscovery.TOOL_NAME || name in OBSERVE_ONLY_TOOL_NAMES) return ""
+        val json = runCatching { JSONObject(argumentsJson) }.getOrNull()
+        if (name == "tap" && json != null) {
+            val x = json.optInt("x", -1)
+            val y = json.optInt("y", -1)
+            if (x >= 0 && y >= 0) return "tap($x,$y)"
+        }
+        val hint = json?.let { args ->
+            ACTION_HINT_KEYS.firstNotNullOfOrNull { key ->
+                args.optString(key).takeIf { it.isNotBlank() }
+            } ?: args.keys().asSequence()
+                .mapNotNull { key -> args.opt(key) as? String }
+                .firstOrNull { it.isNotBlank() }
+        }
+        return if (hint.isNullOrBlank()) name else "$name(${hint.take(16)})"
     }
 
     private fun appendPendingSteeringMessage(): Boolean {
