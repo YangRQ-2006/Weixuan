@@ -246,7 +246,10 @@ internal object AgentPromptBuilder {
                     "9. 删除、支付等不可逆操作先一句话确认；用户已明确要求发送消息时直接发送，不追加二次确认；" +
                     "普通打开、点击、输入直接执行。\n" +
                     "10. 完成后用一两句话说明真实结果；失败或未确认要直说，不编造。\n" +
-                    "11. 当前工具列表里没有能完成目标的工具时，使用工具目录工具（如 find_tools）检索，不要臆造工具名。"
+                    "11. 当前工具列表里没有能完成目标的工具时，使用工具目录工具（如 find_tools）检索，不要臆造工具名。\n" +
+                    "12. 设备类操作优先用能力工具，不要为了改设置去点界面：WiFi/蓝牙/飞行/勿扰/锁屏→set_device_state；" +
+                    "亮度→set_setting；闹钟/计时→set_alarm/set_timer；音量/播放→media_control；电量/存储/网络→device_status；" +
+                    "验证码→read_sms_code；联系人/日程/位置/剪贴板用对应工具。只有 App 内操作（发消息、下单、刷内容）才用 GUI。"
             )
         )
         if (config.browserTools) {

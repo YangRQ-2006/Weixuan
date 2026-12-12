@@ -96,6 +96,33 @@ internal class AgentLoop(
     )
     private var supplementIndex = initialSupplementIndex
 
+    init {
+        // 能力工具预挂载（2026-12-12）：任务一开口就能确定该用哪个系统 API 时，
+        // 直接把工具挂上，避免「规则说优先用、工具却要 find_tools 才出现」多绕一轮。
+        if (AgentToolDiscovery.isEnabled()) {
+            discoveredToolNames += AgentToolDiscovery.prefetchFor(latestUserText())
+        }
+    }
+
+    /** 最近一条用户消息的纯文本；content 可能是字符串，也可能是分片数组。 */
+    private fun latestUserText(): String {
+        for (i in messages.length() - 1 downTo 0) {
+            val message = messages.optJSONObject(i) ?: continue
+            if (message.optString("role") != "user") continue
+            return when (val content = message.opt("content")) {
+                is String -> content
+                is JSONArray -> buildString {
+                    for (j in 0 until content.length()) {
+                        val part = content.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "text") append(part.optString("text")).append(' ')
+                    }
+                }
+                else -> ""
+            }
+        }
+        return ""
+    }
+
     fun contextSnapshot(): AgentContextSnapshot? = context.snapshot()
 
     private fun appendMessage(message: JSONObject) {

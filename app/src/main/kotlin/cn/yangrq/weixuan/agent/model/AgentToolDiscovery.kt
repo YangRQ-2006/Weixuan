@@ -136,6 +136,76 @@ internal object AgentToolDiscovery {
 
     fun isEnabled(): Boolean = Prefs.isEnabled(Prefs.Keys.AGENT_TOOL_DISCOVERY)
 
+    // ── 能力工具预挂载（2026-12-12，借鉴 PalmClaw「device tools 优先于 GUI」）──
+    // PalmClaw 实测：同一任务走系统 API 平均 2.8 步，走界面 94.3 步。
+    // 对 4B 来说，步数就是成功率——1 步的任务能做对，6 步的任务做不对。
+    // 但核心集只有 13 个工具，set_device_state / set_alarm 这些都在 find_tools 后面，
+    // 模型看到「优先用能力工具」的规则却摸不到工具，只能多花一轮去查（+3.4s prefill）。
+    // 这里在 run 开始时按任务关键词**直接把工具挂上**，规则与可用性对齐，零额外往返。
+    private const val MAX_PREFETCH = 3
+
+    /** 只预挂载设备/数据类工具；GUI 动作本来就在核心集里，不需要预挂。 */
+    private val PREFETCH_RULES: List<Pair<String, Set<String>>> = listOf(
+        "飞行模式" to setOf("set_device_state"),
+        "wifi" to setOf("set_device_state", "network_info"),
+        "无线" to setOf("set_device_state", "network_info"),
+        "蓝牙" to setOf("set_device_state"),
+        "热点" to setOf("set_device_state"),
+        "勿扰" to setOf("set_device_state"),
+        "锁屏" to setOf("set_device_state"),
+        "免打扰" to setOf("set_device_state"),
+        "亮度" to setOf("set_setting"),
+        "音量" to setOf("set_volume", "media_control"),
+        "下一首" to setOf("media_control"),
+        "上一首" to setOf("media_control"),
+        "播放" to setOf("media_control"),
+        "暂停" to setOf("media_control"),
+        "闹钟" to setOf("set_alarm"),
+        "提醒" to setOf("set_alarm"),
+        "倒计时" to setOf("set_timer"),
+        "计时" to setOf("set_timer"),
+        "定时" to setOf("set_timer"),
+        "验证码" to setOf("read_sms_code"),
+        "短信" to setOf("search_messages", "read_sms_code"),
+        "联系人" to setOf("search_contacts"),
+        "通话记录" to setOf("search_call_history"),
+        "日程" to setOf("search_calendar_events"),
+        "会议" to setOf("search_calendar_events"),
+        "日历" to setOf("search_calendar_events"),
+        "电量" to setOf("device_status"),
+        "电池" to setOf("device_status"),
+        "剩余空间" to setOf("top_storage_apps", "device_status"),
+        "存储" to setOf("top_storage_apps", "device_status"),
+        "内存" to setOf("top_memory_apps", "device_status"),
+        "网络" to setOf("network_info"),
+        "ip" to setOf("network_info"),
+        "位置" to setOf("get_current_location", "search_saved_places"),
+        "订单" to setOf("search_personal_orders"),
+        "快递" to setOf("search_personal_orders"),
+        "剪贴板" to setOf("set_clipboard", "get_clipboard"),
+        "复制" to setOf("set_clipboard"),
+        "粘贴" to setOf("paste_text", "get_clipboard"),
+        "卸载" to setOf("app_state_control"),
+        "安装" to setOf("app_state_control"),
+        "通知" to setOf("recent_notifications"),
+    ).sortedByDescending { it.first.length }
+
+    /**
+     * 按任务文本推断这一轮可能要用的能力工具，直接并入 discovered。
+     * 只做「一看就知道该用哪个 API」的确定性匹配；判不准就返回空，让模型自己 find_tools。
+     * 上限 [MAX_PREFETCH] 个：每多挂一个 schema 约 120 token，命中率不够就不划算。
+     */
+    fun prefetchFor(prompt: String): Set<String> {
+        if (prompt.isBlank()) return emptySet()
+        val text = prompt.lowercase()
+        val out = LinkedHashSet<String>()
+        for ((keyword, names) in PREFETCH_RULES) {
+            if (keyword in text) out += names
+            if (out.size >= MAX_PREFETCH) break
+        }
+        return if (out.size <= MAX_PREFETCH) out else out.take(MAX_PREFETCH).toSet()
+    }
+
     /** `find_tools` 自身的 schema（参数只有一个 query）。 */
     fun schema(): JSONObject = JSONObject()
         .put("type", "function")
