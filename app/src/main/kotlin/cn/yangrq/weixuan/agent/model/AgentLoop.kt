@@ -17,6 +17,24 @@ private const val TOOL_REPEAT_STOP = 5
 private const val TOOL_SIGNATURE_WINDOW = 12
 
 /**
+ * 结构性失败禁用（2026-12-12）：同一能力工具连续真实执行失败达到该次数 → 本轮 run 内不再下发。
+ *
+ * 与 doom 检测互补。doom 抓的是「逐字相同的调用」，而 4B 更常见的坏习惯是
+ * **换个参数继续撞同一堵墙**（launch_app 换个包名、terminal 换个写法），
+ * 每撞一次都是一整轮 prefill + decode（端到端约 5s），却注定不会成功。
+ * 这类失败重试无意义，直接把工具拿掉，模型才会换路子或直接说明缺什么。
+ *
+ * 交互类工具（tap/scroll/type_text…）**不参与**：它们的失败多是"这次没点中"，
+ * 换坐标往往是正确解法，禁掉会直接掐死任务。
+ */
+private const val TOOL_FAILURE_DISABLE = 2
+
+/** 这些失败码代表"模型这次没写对"，不代表工具不可用，不参与禁用计数。 */
+private val NON_STRUCTURAL_FAILURE_CODES = setOf(
+    "INVALID_TOOL_ARGUMENTS", "TRUNCATED_TOOL_CALL", "UNEXPECTED_TOOL_CALL",
+)
+
+/**
  * 单次 Agent run 的总轮数上限（2026-10-11 新增，压运行时功耗）。
  *
  * doom 检测只能抓住「逐字相同」的重复调用；模型若每轮换用不同工具
@@ -87,6 +105,20 @@ internal class AgentLoop(
     private var toolUseSuppressed = false
     private var doomNoteIndex = 0
 
+    // ── 结构性失败禁用（2026-12-12）────────────────────────────────────────
+    // 连续真实失败计数：只在工具**真正执行**且返回失败时累加，成功即清零。
+    // 参数校验失败、输出截断、终止状态异常调用不计入 —— 那是模型写错参数，
+    // 换个写法可能就成，禁掉会把能力提前掐死。
+    private val toolFailureStreaks = HashMap<String, Int>()
+    private val disabledToolNames = LinkedHashSet<String>()
+    private var disabledNoteIndex = 0
+
+    /** 失败多为「这次没命中」、换参数通常就能成功的工具：不参与结构性失败禁用。 */
+    private val RETRY_FRIENDLY_TOOL_NAMES = setOf(
+        "tap", "tap_area", "tap_element", "swipe", "scroll",
+        "type_text", "press_key", "long_press_element", "wait_for_text",
+    )
+
     /** find_tools 发现过的工具名（按需加载，见 AgentToolDiscovery；默认关闭时始终为空）。 */
     private val discoveredToolNames = linkedSetOf<String>()
     private val context = AgentContextSession(
@@ -109,9 +141,10 @@ internal class AgentLoop(
         for (i in messages.length() - 1 downTo 0) {
             val message = messages.optJSONObject(i) ?: continue
             if (message.optString("role") != "user") continue
-            return when (val content = message.opt("content")) {
-                is String -> content
-                is JSONArray -> buildString {
+            val content = message.opt("content")
+            return when {
+                content is String -> content
+                content is JSONArray -> buildString {
                     for (j in 0 until content.length()) {
                         val part = content.optJSONObject(j) ?: continue
                         if (part.optString("type") == "text") append(part.optString("text")).append(' ')
@@ -169,11 +202,13 @@ internal class AgentLoop(
             val baseTools = if (purpose.allowsTools && !toolUseSuppressed) toolsForRound?.invoke() ?: tools else JSONArray()
             // 工具按需发现（设置开关，默认关）：只下发「核心集 + 已发现工具 + find_tools」，
             // 其余工具靠 find_tools 现查现挂 —— 常驻工具块从 6110 token 降到约 1.5k 量级。
-            val roundTools = if (AgentToolDiscovery.isEnabled() && baseTools.length() > 0) {
+            val selectedTools = if (AgentToolDiscovery.isEnabled() && baseTools.length() > 0) {
                 AgentToolDiscovery.selectFor(baseTools, discoveredToolNames)
             } else {
                 baseTools
             }
+            // 连续失败已被禁用的工具不再下发：模型看不到就不会再调，也省下这份 schema 的 token。
+            val roundTools = withoutDisabledTools(selectedTools)
             toolCallValidator = AgentToolCallValidator(roundTools)
             publishTranscript()
             context.compact(roundTools)
@@ -319,6 +354,10 @@ internal class AgentLoop(
                     publishTranscript()
                     outcome
                 }
+                // 整批 tool 结果全部落地后才追加禁用提示：tool 消息必须紧跟 assistant(tool_calls)，
+                // 中途插入 user 消息会让这一批调用与结果的数量对不上。
+                outcomes.forEach { outcome -> noteStructuralFailure(outcome.call.name, outcome.result) }
+                publishTranscript()
                 appendToolImages(round, outcomes)
                 publishTranscript()
                 round += 1
@@ -348,6 +387,51 @@ internal class AgentLoop(
                 sensitiveToolCallIds = sensitiveToolCallIds.toSet(),
             )
         }
+    }
+
+    /**
+     * 记录一次工具结果，必要时禁用该工具。
+     *
+     * 只处理**真实执行后的失败**：参数校验/截断/异常终止调用走的是
+     * [rejectedToolOutcome]，不会进入这里。
+     * 交互类工具失败通常是"这次没点中"，换参数往往能成，因此不参与计数。
+     */
+    private fun noteStructuralFailure(name: String, result: AgentModelClient.ToolResult) {
+        if (name in RETRY_FRIENDLY_TOOL_NAMES || name == AgentToolDiscovery.TOOL_NAME) return
+        val json = runCatching { JSONObject(result.content) }.getOrNull()
+        // 参数写错、输出被截断、终止状态异常调用：都不是「工具不可用」，不计入。
+        if (json?.optString("code").orEmpty() in NON_STRUCTURAL_FAILURE_CODES) return
+        if (traceFormatter.isSuccessResult(result)) {
+            toolFailureStreaks.remove(name)
+            return
+        }
+        val streak = (toolFailureStreaks[name] ?: 0) + 1
+        toolFailureStreaks[name] = streak
+        if (streak < TOOL_FAILURE_DISABLE || !disabledToolNames.add(name)) return
+        val reason = json?.let { error ->
+            error.optString("message").ifBlank { error.optString("code") }
+        }?.takeIf { it.isNotBlank() }?.take(80)
+        appendMessage(
+            AgentConversationCodec.userTextMessage(buildString {
+                append("工具「$name」已连续失败 $streak 次，本轮不再提供它")
+                reason?.let { append("（最后一次：$it）") }
+                append("。重试同一个工具不会改变结果：请换一种方式完成任务；")
+                append("如果确实缺这项能力，就直接告诉用户缺什么，不要再尝试调用它。")
+            }).put("_eta_message_id", "user-$operationId-disabled-${++disabledNoteIndex}")
+        )
+    }
+
+    /** 下发前剔除已禁用的工具；保持原有顺序，避免工具块文本抖动破坏 KV 前缀。 */
+    private fun withoutDisabledTools(source: JSONArray): JSONArray {
+        if (disabledToolNames.isEmpty()) return source
+        val out = JSONArray()
+        for (index in 0 until source.length()) {
+            val item = source.optJSONObject(index) ?: continue
+            val name = item.optJSONObject("function")?.optString("name").orEmpty()
+            if (name in disabledToolNames) continue
+            out.put(item)
+        }
+        return out
     }
 
     private fun appendPendingSteeringMessage(): Boolean {
