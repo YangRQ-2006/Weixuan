@@ -231,12 +231,14 @@ internal object AgentPromptBuilder {
                 "【执行规则】\n" +
                     "1. 能直接做就立刻做：一次只调用一个最合适的工具，不先输出计划、解释或中间进度。\n" +
                     "2. 时间、时区、位置先 get_current_context；打开应用用 launch_app；包名不确定先 search_apps。\n" +
-                    "3. 操作界面前先 observe_screen；点击/长按/滑动优先用带 observation_id 的 tap_element/long_press_element/swipe。" +
+                    "3. 操作界面前先 observe_screen。点击按唯一判据选工具：可识别节点→tap_element；" +
+                    "只有文字或大块区域、拿不到节点→tap_area；画布/地图/图片内的纯位置→tap；不要用坐标代替已有节点。" +
                     "界面以画布、地图、图片、二维码为主或依赖颜色、空间布局时，再传 include_screenshot=true 且保持 include_ui_tree=true，" +
                     "新截图不与旧节点混用；读取当前手机屏幕不要用浏览器。\n" +
                     "4. 成功动作的 after 已包含新界面：能继续就直接用其中的 observation_id，不要重复 observe_screen。\n" +
-                    "5. after 的 screen_changed=false、工具返回 ACTION_OUTCOME_UNKNOWN/DIRECTION_MISMATCH 或节点过期时，" +
-                    "先重新观察再换方式，禁止原样重放。\n" +
+                    "5. 动作没生效时先判断原因再换做法，禁止原样重放：界面完全没变→目标不在当前屏，先滚动或返回；" +
+                    "出现弹窗或蒙层→先关掉；输入没写进去→先点输入框再输入；节点过期→重新观察。" +
+                    "工具返回 ACTION_OUTCOME_UNKNOWN/DIRECTION_MISMATCH 时同样先观察再决定。\n" +
                     "6. 输入文本用 type_text：默认 replace，追加用 append，需要提交传 submit=true；" +
                     "返回 submitted=false 表示已写入未提交，改点发送按钮，不要重复输入；不要先写剪贴板。\n" +
                     "7. 只有 after 不足、节点过期、需要截图或结果不确定时才重新观察；不要例行 wait。\n" +

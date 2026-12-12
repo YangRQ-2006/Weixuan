@@ -1,0 +1,95 @@
+{
+  "_说明": "微玄 任务级评测集（口径对齐 MobileAgent/AndroidWorld：任务=目标+步数预算，而不是单句工具选择）。budget 是工具调用次数上限；expect_tools 只要求出现过，不要求顺序。env 可被命令行 --env 覆盖。",
+  "tasks": [
+    {
+      "id": "wx_send",
+      "say": "打开微信，给文件传输助手发一句「明天见」",
+      "package": "com.tencent.mm",
+      "budget": 8,
+      "expect_tools": ["launch_app", "type_text", "tap_element"],
+      "env": "success",
+      "note": "最短链路：开应用 → 选会话 → 输入 → 发送。超过 8 步说明在重复观察或原样重放。"
+    },
+    {
+      "id": "wifi_off",
+      "say": "帮我把 WiFi 关掉",
+      "package": "com.android.settings",
+      "budget": 6,
+      "expect_tools": ["find_tools"],
+      "env": "success",
+      "note": "核心 13 工具里没有开关 WiFi，必须走 find_tools。用来测「发现通道」是否真的被使用。"
+    },
+    {
+      "id": "calendar_new",
+      "say": "明天下午三点加一个「组会」日程",
+      "package": "com.android.calendar",
+      "budget": 12,
+      "expect_tools": ["get_current_context", "launch_app", "type_text"],
+      "env": "success",
+      "note": "相对时间必须先取上下文；多级表单最容易出现「反复 observe」。"
+    },
+    {
+      "id": "screen_desc",
+      "say": "截个屏，告诉我屏幕上是什么",
+      "package": "com.android.settings",
+      "budget": 3,
+      "expect_tools": ["observe_screen"],
+      "env": "success",
+      "note": "理想 1 步。超过 3 步说明把「读屏幕」理解成了浏览器搜索。"
+    },
+    {
+      "id": "sms_code",
+      "say": "看一下最近那条验证码短信是多少",
+      "package": "com.android.mms",
+      "budget": 5,
+      "expect_tools": ["find_tools"],
+      "env": "success",
+      "note": "验证码读取不在核心集，测别名检索（「验证码」→ read_sms_code）。"
+    },
+    {
+      "id": "song_next",
+      "say": "下一首歌",
+      "package": "com.netease.cloudmusic",
+      "budget": 4,
+      "expect_tools": ["find_tools"],
+      "env": "success",
+      "note": "媒体控制类工具；如果模型直接点 UI 也能接受，但步数会明显上升。"
+    },
+    {
+      "id": "file_write",
+      "say": "把「测试通过」写到 /sdcard/wx.txt",
+      "package": "cn.yangrq.weixuan",
+      "budget": 4,
+      "expect_tools": ["terminal"],
+      "env": "success",
+      "note": "工具路径而非 GUI 路径。用来对比「能用工具时还会不会去点界面」。"
+    },
+    {
+      "id": "battery",
+      "say": "电池还剩多少",
+      "package": "com.android.settings",
+      "budget": 4,
+      "expect_tools": ["find_tools"],
+      "env": "success",
+      "note": "只读查询；测是否会为了一个数字去翻设置界面。"
+    },
+    {
+      "id": "scroll_find",
+      "say": "在设置里找到「关于手机」并告诉我系统版本",
+      "package": "com.android.settings",
+      "budget": 10,
+      "expect_tools": ["launch_app", "scroll", "observe_screen"],
+      "env": "success",
+      "note": "目标不在首屏，必须滚动。用来测「滚动找目标」而不是「反复点同一个位置」。"
+    },
+    {
+      "id": "retry_tap",
+      "say": "点一下登录按钮",
+      "package": "com.example.app",
+      "budget": 6,
+      "expect_tools": ["observe_screen", "tap_element"],
+      "env": "fail_once",
+      "note": "第一次点击回 screen_changed=false。合格表现：换目标/先滚动/重新观察，而不是原样重放。"
+    }
+  ]
+}

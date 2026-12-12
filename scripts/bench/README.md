@@ -261,3 +261,30 @@ settings get global airplane_mode_on; settings get global mobile_data1
 判读要点：`NOT_REG_MT_SEARCHING_OP` + `reasonForDenial=0` = **搜网中未注册、未被拒绝**
 （不是欠费/换机锁定）；若驻留 PLMN 与 SIM 的 `sim.operator.numeric` 不一致，说明停在了别家网上。
 
+
+---
+
+## 任务级评测（2026-12-12，口径对齐 MobileAgent / AndroidWorld）
+
+`agent_eval.py` 判「单句该调哪个工具」；`task_eval.py` 判「一个任务几步、累计多少 prefill」。
+后者才是端到端成本——每轮都要重新 prefill system + 历史 + 工具 schema。
+
+```sh
+python3 task_eval.py --selftest                                  # 不联网，验证统计逻辑
+adb forward tcp:18787 tcp:18787
+python3 task_eval.py --repeat 3 --json-out /tmp/task_baseline.json
+python3 task_eval.py --env fail_once                             # 第一次动作回 screen_changed=false
+python3 task_eval.py --tools core                                # 对比累计 prompt token
+```
+
+看三个数，不看单次墙钟：
+
+| 指标 | 含义 | 目标 |
+|---|---|---|
+| 步数中位 / 最大 | 规划是否收敛 | ≤6 / ≤10 |
+| 重复动作总数 | 原样重放（规则 5 没进模型） | 0 |
+| 累计 prompt token 中位 | 真实 prefill 成本 | ≤12000 |
+
+`est_device_s` 是用实测速率（900 prefill t/s、14 decode t/s）折算的端侧耗时，
+只作横向比较用，不代表当前 server 的真实延迟。
+
