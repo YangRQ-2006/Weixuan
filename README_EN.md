@@ -14,6 +14,18 @@ No network, no upload, no root. Inference runs on the Snapdragon Hexagon NPU, mo
 |:---:|:---:|
 | <img src="docs/Screenshots/weixuan-demo.gif" width="260" alt="Chat with the on-device model"> | <img src="docs/Screenshots/weixuan-demo-tools.gif" width="260" alt="Model calling tools to operate the phone"> |
 
+## Screenshots
+
+| Home | Tools |
+|:--:|:--:|
+| <img src="docs/Screenshots/home.png" width="250" alt="Home"> | <img src="docs/Screenshots/tools.png" width="250" alt="Tool capabilities"> |
+| Type a task in the input box | Built-in tools listed by category, called on demand |
+
+| Model market | Local inference server |
+|:--:|:--:|
+| <img src="docs/Screenshots/model-market.png" width="250" alt="Model market"> | <img src="docs/Screenshots/local-server.png" width="250" alt="Local inference server"> |
+| Downloadable models by tier, with size and measured speed | OpenAI-compatible endpoint, LAN binding and API key |
+
 ---
 
 ## Features

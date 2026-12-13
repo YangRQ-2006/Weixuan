@@ -14,6 +14,18 @@
 |:---:|:---:|
 | <img src="docs/Screenshots/weixuan-demo.gif" width="260" alt="与本地模型对话"> | <img src="docs/Screenshots/weixuan-demo-tools.gif" width="260" alt="模型调用工具操作手机"> |
 
+## 界面
+
+| 首页 | 工具能力 |
+|:--:|:--:|
+| <img src="docs/Screenshots/home.png" width="250" alt="首页"> | <img src="docs/Screenshots/tools.png" width="250" alt="工具能力"> |
+| 直接在输入框下达任务 | 内建工具按类别列出，由模型按需调用 |
+
+| 模型市场 | 本地推理服务器 |
+|:--:|:--:|
+| <img src="docs/Screenshots/model-market.png" width="250" alt="模型市场"> | <img src="docs/Screenshots/local-server.png" width="250" alt="本地推理服务器"> |
+| 按档位列出可下载模型，标注体积与实测速度 | OpenAI 兼容接口，可切换局域网绑定与 API Key |
+
 ---
 
 ## 特性
