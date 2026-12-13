@@ -24,7 +24,7 @@ No network, no upload, no root. Inference runs on the Snapdragon Hexagon NPU, mo
 - **Self-built runtime**: a standalone process cross-compiled from llama.cpp, talking to the app over an OpenAI-compatible interface
 - **Backend fallback chain**: a failed backend is remembered and skipped for 10 minutes, then the app tries HTP → Vulkan → CPU in order
 - **KV prefix reuse**: follow-up turns in the same session usually need only a few dozen milliseconds of prefill
-- **On-demand tool loading**: 16 tools stay resident, the rest are fetched by the model, cutting the tool prompt from ~6000 to ~3200 tokens
+- **On-demand tool loading**: 12 core tools stay resident, the rest are fetched by the model through `find_tools`, cutting tool definitions from ~6100 to ~1500 tokens
 
 ### Agent
 
@@ -232,15 +232,39 @@ Deeper design notes: [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md), [`docs/LO
 
 ## Acknowledgements and License
 
-WeiXuan is a derivative of [Eta](https://github.com/Mangi-11/Eta), and most of its work builds on that project:
+**Upstream**
 
-- [Eta](https://github.com/Mangi-11/Eta) (PolyForm Noncommercial 1.0.0) — upstream base, a system-level AI assistant framework
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — the inference engine, cross-compiled from source with the NDK
-- [google-ai-edge/gallery](https://github.com/google-ai-edge/gallery) (Apache-2.0) — basis for the model management UI
+- [Eta](https://github.com/Mangi-11/Eta) (GPL-3.0) — upstream base, a system-level AI assistant framework. WeiXuan's architecture and interaction model come from it
+
+**Inference and generation**
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — inference engine, cross-compiled from source with the NDK
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT) — on-device image generation
+- [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD-3-Clause) — upscaling
+- [KaTeX](https://github.com/KaTeX/KaTeX) (MIT) — math rendering, bundled in `assets/katex`
+- Qualcomm GenieX / QAIRT (proprietary) — Hexagon NPU runtime; QNN libraries ship with the app under the Qualcomm AI Runtime SDK terms
+
+**Terminal and system**
+
+- [PRoot](https://github.com/termux/proot) v5.1.107.92 (GPL-2.0-or-later) — rootless Linux environment; sources are bundled in `assets/native-sources/`
+- [talloc](https://github.com/talloc/talloc) (LGPL-3.0) · [libandroid-shmem](https://github.com/termux/libandroid-shmem) (BSD-3-Clause) — PRoot dependencies
+- [libxposed](https://github.com/libxposed/api) (Apache-2.0) · [DexKit](https://github.com/LuckyPray/DexKit) (Apache-2.0) · [HiddenApiBypass](https://github.com/LSPosed/HiddenApiBypass) (Apache-2.0) — LSPosed module support
+
+**UI and libraries**
+
+- [Miuix](https://github.com/YuKongA/miuix) (Apache-2.0) — Compose component library, the bulk of the UI
+- [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer) (Apache-2.0) — Markdown rendering
 - [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT) — icons
-- Qualcomm GenieX / QAIRT — Hexagon NPU runtime
-- [Qwen3](https://github.com/QwenLM/Qwen3) (Apache-2.0), [DreamShaper](https://huggingface.co/Lykon/DreamShaper), [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) — models and weights
+- [google-ai-edge/gallery](https://github.com/google-ai-edge/gallery) (Apache-2.0) — basis for the model management UI
+- AndroidX, Jetpack Compose, Room, DataStore, OkHttp, kotlinx, commons-compress (Apache-2.0) · XZ for Java (public domain)
 
-Full third-party notices: [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md).
+**Models and weights** (not distributed with the repo; downloaded by the user)
 
-Released under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for personal study, research and other non-commercial use, including modification and redistribution. Because WeiXuan derives from Eta, it must keep the same license, which makes it source-available rather than open source under the OSI definition. Commercial use requires permission from both the upstream and this project's author.
+- [Qwen3](https://github.com/QwenLM/Qwen3) (Apache-2.0)
+- [DreamShaper](https://huggingface.co/Lykon/DreamShaper) / Stable Diffusion 1.5 (CreativeML OpenRAIL-M)
+
+Full component list and license texts: [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md).
+
+### License
+
+Released under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for personal study, research and other non-commercial use, including modification and redistribution. Commercial use requires permission from the upstream author and from this project's author.

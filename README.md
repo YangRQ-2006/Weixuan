@@ -24,7 +24,7 @@
 - **自建运行时**：由 llama.cpp 交叉编译的独立进程，通过 OpenAI 兼容接口与 App 通信
 - **后端降级链**：启动失败会记录是哪个后端出的错，10 分钟内不再重试，并按 HTP → Vulkan → CPU 依次换用
 - **KV 前缀复用**：同一会话后续轮次的 prefill 通常只有几十毫秒
-- **工具按需加载**：常驻 16 个常用工具，其余由模型按需查询，把 60 个工具的提示词从约 6000 token 压到约 3200
+- **工具按需加载**：常驻 12 个核心工具，其余由模型用 `find_tools` 现查现挂，工具说明从约 6100 token 降到约 1500
 
 ### 智能体
 
@@ -236,15 +236,39 @@ app/src/main/jniLibs/arm64-v8a/
 
 ## 致谢与许可
 
-微玄是 [Eta](https://github.com/Mangi-11/Eta) 的衍生作品，主体工作在其之上完成：
+**上游**
 
-- [Eta](https://github.com/Mangi-11/Eta)（PolyForm Noncommercial 1.0.0）— 上游基座，系统级 AI 助手框架
-- [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）— 推理引擎，本项目由其源码经 NDK 交叉编译
-- [google-ai-edge/gallery](https://github.com/google-ai-edge/gallery)（Apache-2.0）— 模型管理界面基础
+- [Eta](https://github.com/Mangi-11/Eta)（GPL-3.0）— 上游基座，系统级 AI 助手框架。微玄的架构与交互范式由此而来
+
+**推理与生成**
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）— 推理引擎，由其源码经 NDK 交叉编译
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)（MIT）— 端侧生图引擎
+- [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)（BSD-3-Clause）— 超分
+- [KaTeX](https://github.com/KaTeX/KaTeX)（MIT）— 数学公式渲染，资源内置于 `assets/katex`
+- Qualcomm GenieX / QAIRT（专有）— Hexagon NPU 运行时；QNN 运行库随应用分发，遵循 Qualcomm AI Runtime SDK 条款
+
+**终端与系统**
+
+- [PRoot](https://github.com/termux/proot) v5.1.107.92（GPL-2.0-or-later）— 无 root 的 Linux 环境；源码随 APK 内置于 `assets/native-sources/`
+- [talloc](https://github.com/talloc/talloc)（LGPL-3.0）· [libandroid-shmem](https://github.com/termux/libandroid-shmem)（BSD-3-Clause）— PRoot 依赖
+- [libxposed](https://github.com/libxposed/api)（Apache-2.0）· [DexKit](https://github.com/LuckyPray/DexKit)（Apache-2.0）· [HiddenApiBypass](https://github.com/LSPosed/HiddenApiBypass)（Apache-2.0）— LSPosed 模块能力
+
+**界面与基础库**
+
+- [Miuix](https://github.com/YuKongA/miuix)（Apache-2.0）— Compose 组件库，界面主体
+- [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer)（Apache-2.0）— Markdown 渲染
 - [Tabler Icons](https://github.com/tabler/tabler-icons)（MIT）— 图标
-- Qualcomm GenieX / QAIRT — Hexagon NPU 运行时
-- [Qwen3](https://github.com/QwenLM/Qwen3)（Apache-2.0）、[DreamShaper](https://huggingface.co/Lykon/DreamShaper)、[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) — 模型与权重
+- [google-ai-edge/gallery](https://github.com/google-ai-edge/gallery)（Apache-2.0）— 模型管理界面基础
+- AndroidX、Jetpack Compose、Room、DataStore、OkHttp、kotlinx、commons-compress（Apache-2.0）· XZ for Java（Public Domain）
 
-完整第三方声明见 [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)。
+**模型与权重**（不随仓库分发，由用户自行下载）
 
-本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：个人学习、研究及其他非商业用途可自由使用、修改、分发。作为 Eta 的衍生作品，微玄必须沿用同一许可，因此它属于 source-available 而非 OSI 定义的开源软件。商业使用需分别取得上游与本项目作者的授权。
+- [Qwen3](https://github.com/QwenLM/Qwen3)（Apache-2.0）
+- [DreamShaper](https://huggingface.co/Lykon/DreamShaper) / Stable Diffusion 1.5（CreativeML OpenRAIL-M）
+
+完整组件清单与许可原文见 [`docs/THIRD_PARTY_NOTICES.md`](docs/THIRD_PARTY_NOTICES.md)。
+
+### 许可
+
+本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：个人学习、研究及其他非商业用途可自由使用、修改、分发。商业使用需分别取得上游与本项目作者的授权。
