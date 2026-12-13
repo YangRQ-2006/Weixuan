@@ -1,5 +1,7 @@
 # 第三方许可声明（THIRD PARTY NOTICES）
 
+本项目以 [GNU General Public License v3.0](../LICENSE) 发布。
+
 本文件列出微玄（WeiXuan）随 APK 分发的第三方组件、内置资源与构建期依赖，以及各自适用的许可。
 许可原文中，随包分发的摘要文本位于 `app/src/main/assets/licenses/`，其余以各项目仓库为准。
 

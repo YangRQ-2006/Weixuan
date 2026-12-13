@@ -5,7 +5,7 @@
 **在 Android 手机上离线运行大模型，并让它自己操作手机完成任务。**
 
 [![Platform](https://img.shields.io/badge/platform-Android%2014%2B%20%C2%B7%20arm64-3DDC84?logo=android&logoColor=white)](#支持的设备)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/YangRQ-2006/Weixuan)](https://github.com/YangRQ-2006/Weixuan/releases)
 
 不联网、不上传、不需要 root。推理跑在骁龙的 Hexagon NPU 上，模型在应用内下载，工具由模型按需调用——读屏、点按、输入、执行命令、生成图片，全部发生在设备本地。
@@ -271,4 +271,6 @@ app/src/main/jniLibs/arm64-v8a/
 
 ### 许可
 
-本项目以 [PolyForm Noncommercial License 1.0.0](LICENSE) 发布：个人学习、研究及其他非商业用途可自由使用、修改、分发。商业使用需分别取得上游与本项目作者的授权。
+Copyright (C) 2026 YangRQ-2006
+
+本项目以 [GNU General Public License v3.0](LICENSE) 发布，与上游 Eta 保持一致。你可以自由使用、修改和分发，包括商业用途；分发时需提供完整对应源码，衍生作品须以同一许可授权。

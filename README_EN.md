@@ -5,7 +5,7 @@
 **Run a large language model offline on your Android phone — and let it operate the phone for you.**
 
 [![Platform](https://img.shields.io/badge/platform-Android%2014%2B%20%C2%B7%20arm64-3DDC84?logo=android&logoColor=white)](#supported-devices)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/YangRQ-2006/Weixuan)](https://github.com/YangRQ-2006/Weixuan/releases)
 
 No network, no upload, no root. Inference runs on the Snapdragon Hexagon NPU, models are downloaded inside the app, and tools are called by the model as needed — reading the screen, tapping, typing, running commands, generating images. All of it happens on-device.
@@ -267,4 +267,6 @@ Full component list and license texts: [`docs/THIRD_PARTY_NOTICES.md`](docs/THIR
 
 ### License
 
-Released under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for personal study, research and other non-commercial use, including modification and redistribution. Commercial use requires permission from the upstream author and from this project's author.
+Copyright (C) 2026 YangRQ-2006
+
+Released under the [GNU General Public License v3.0](LICENSE), matching upstream Eta. You may use, modify and redistribute it, including commercially, provided you make the complete corresponding source available and license derivative works under the same terms.

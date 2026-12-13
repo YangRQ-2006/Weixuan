@@ -26,7 +26,7 @@ import kotlin.coroutines.resume
  * (公式, 字号, 颜色, 宽度) 缓存成 Bitmap，滚动时只做图片绘制。
  *
  * 许可说明：KaTeX 为 MIT，资源随 APK 打包在 `assets/katex/`，不依赖网络。
- * 不采用 jlatexmath-android（GPLv2），因为它会与本项目的 PolyForm Noncommercial 冲突。
+ * 不采用 jlatexmath-android（GPLv2-only），它与本项目的 GPL-3.0 不兼容。
  */
 internal object LatexBitmapRenderer {
 
