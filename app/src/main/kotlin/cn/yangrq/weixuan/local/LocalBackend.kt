@@ -292,5 +292,61 @@ enum class LocalBackend(
 
         /** 清探测缓存（切换口味 / 换 APK 后调用）。 */
         fun invalidateProbe() = probeCache.clear()
+
+        // ── 启动降级链 + 失败记忆（2026-12-13，借鉴 IRIDIS 的 NPU→GPU→CPU 自动降级）──
+        // 微玄的问题：用户选了 HTP，HTP 初始化失败就直接报错，整个 App 用不了，
+        // 得自己进设置换口味再重来。IRIDIS 的做法是失败自动降级，并用
+        // ApplicationExitInfo 记住哪些后端在这个模型上崩过，下次直接跳过。
+        //
+        // 这里不做全量崩溃记忆（它是跨进程持久、容易变成"永不恢复"），只做两件更保守的事：
+        // ① 单次启动内按链降级，链尾恒为 CPU，保证"总能起来"；
+        // ② 记住最近一次在启动阶段失败的后端，10 分钟内把它排到链尾，
+        //    避免每次冷启动都先在同一个坏后端上白等一次就绪超时。
+        private const val HEALTH_PREFS = "weixuan_backend_health"
+        private const val KEY_LAST_FAILURE = "last_failure_backend"
+        private const val KEY_LAST_FAILURE_AT = "last_failure_at"
+        private const val KEY_LAST_FAILURE_REASON = "last_failure_reason"
+        private const val FAILURE_COOLDOWN_MS = 10 * 60 * 1000L
+
+        /** 记录一次启动阶段的后端失败（只记最后一个，够用且不会无限增长）。 */
+        fun noteStartupFailure(context: Context, backend: LocalBackend, reason: String?) {
+            runCatching {
+                context.getSharedPreferences(HEALTH_PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_LAST_FAILURE, backend.id)
+                    .putLong(KEY_LAST_FAILURE_AT, System.currentTimeMillis())
+                    .putString(KEY_LAST_FAILURE_REASON, reason?.take(300))
+                    .apply()
+            }
+        }
+
+        /** 冷却期内失败过的后端 id；没有或已过期返回 null。 */
+        fun recentlyFailedId(context: Context): String? = runCatching {
+            val prefs = context.getSharedPreferences(HEALTH_PREFS, Context.MODE_PRIVATE)
+            val id = prefs.getString(KEY_LAST_FAILURE, null) ?: return null
+            val at = prefs.getLong(KEY_LAST_FAILURE_AT, 0L)
+            if (System.currentTimeMillis() - at < FAILURE_COOLDOWN_MS) id else null
+        }.getOrNull()
+
+        /**
+         * 本次启动的尝试顺序：首选 → 其余加速后端 → CPU。
+         *
+         * **不在这里做设备探测**：`probeDevicesFor` 要 dlopen 44MB 的 Vulkan 插件，
+         * 最坏 25 秒超时，放在启动路径上比直接试一次还贵。让真实启动去证伪。
+         * OpenCL 恒定跳过（本机已知取不到驱动）。
+         */
+        fun startupChain(context: Context, preferred: LocalBackend): List<LocalBackend> {
+            if (preferred == CPU) return listOf(CPU)
+            val recent = recentlyFailedId(context)
+            val alternates = entries.filter { it != preferred && it != CPU && it != GPU_OPENCL }
+            val ordered = if (recent == preferred.id) alternates + preferred else listOf(preferred) + alternates
+            return (ordered + CPU).distinct()
+        }
+
+        /** 清掉失败记忆（用户手动切换口味 / 更换模型时调用，让他想试就能试）。 */
+        fun clearFailureMemory(context: Context) {
+            runCatching {
+                context.getSharedPreferences(HEALTH_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            }
+        }
     }
 }

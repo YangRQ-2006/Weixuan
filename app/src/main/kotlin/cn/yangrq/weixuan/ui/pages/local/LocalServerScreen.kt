@@ -48,6 +48,20 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
+ * 绑核预设：掩码 → 展示文案。
+ *
+ * 掩码是 toybox `taskset` 的十六进制格式（不带 0x），不是 `-c` 那种 CPU 列表——
+ * 本机 `/system/bin/taskset` 是 toybox，`-c` 会直接报 Unknown option。
+ * 顺序即下拉顺序，第一项恒为"不绑"，保证默认行为与改动前一致。
+ */
+private val SERVER_CPU_MASKS: List<Pair<String, String>> = listOf(
+    "" to "不绑（默认）",
+    "fc" to "超大核+性能核 fc（cpu2-7）",
+    "c0" to "仅超大核 c0（cpu6-7）",
+    "3f" to "仅性能核 3f（cpu0-5）",
+)
+
+/**
  * **本地推理服务器**（2026-10-05 从 [LocalModelScreen] 剥离为独立二级设置页）。
  *
  * 剥离理由：上一轮把「把手机当成 OpenAI 兼容服务器」的配置塞在「本地模型」页里，
@@ -79,6 +93,9 @@ internal fun LocalServerScreen(
     var srvPort by remember { mutableStateOf(LocalSettings.localServerPort) }
     var srvSlots by remember { mutableStateOf(LocalSettings.localServerSlots) }
     var srvApiKey by remember { mutableStateOf(LocalSettings.localServerApiKey) }
+    // 资源档（2026-12-13）：线程数 0=自动；绑核掩码空=不绑。
+    var srvThreads by remember { mutableStateOf(LocalSettings.localThreads) }
+    var srvCpuMask by remember { mutableStateOf(LocalSettings.localCpuMask) }
 
     // ── 功耗与热保护（服务器模式专用，2026-10-05）────────────────────────
     // 偏好键/默认值见 config/LocalServerPrefs；读写走同对象里的小访问器
@@ -283,6 +300,48 @@ internal fun LocalServerScreen(
                             .coerceIn(LocalServerPrefs.MIN_SLOTS, LocalServerPrefs.MAX_SLOTS)
                         srvSlots = value
                         LocalSettings.localServerSlots = value
+                        markServerSettingChanged()
+                    },
+                )
+                EtaPreferenceDivider()
+                EtaDropdownPreference(
+                    title = "推理线程数（-t）",
+                    summary = if (srvThreads == 0) {
+                        "自动：按核心数取一半（本机 ${(Runtime.getRuntime().availableProcessors() / 2).coerceIn(4, 8)} 线程）"
+                    } else {
+                        "$srvThreads 线程：本机实测 6 线程比自动的 4 线程 prefill 慢约 4%，decode 持平"
+                    },
+                    items = listOf(DropdownItem(text = "自动")) + (1..8).map { DropdownItem(text = "$it 线程") },
+                    selectedIndex = srvThreads.coerceIn(0, 8),
+                    enabled = srvEnabled,
+                    startAction = {
+                        EtaPreferenceIcon(glyph = XuanGlyphType.Device, tint = EtaPreferenceColors.Blue)
+                    },
+                    onSelectedIndexChange = { index ->
+                        srvThreads = index.coerceIn(0, 8)
+                        LocalSettings.localThreads = srvThreads
+                        markServerSettingChanged()
+                    },
+                )
+                EtaPreferenceDivider()
+                EtaDropdownPreference(
+                    title = "CPU 绑核",
+                    summary = when (srvCpuMask) {
+                        "" -> "不绑：让调度器自由分配（默认，改动前的行为）"
+                        "c0" -> "只给两个超大核：单核最快，但喂不饱内存带宽，长上下文反而更慢"
+                        "fc" -> "超大核 + 性能核（cpu2-7）：本机实测比不绑慢约 4%，仅排障时用"
+                        "3f" -> "只用性能核（cpu0-5）：省电，但峰值频率低"
+                        else -> "自定义掩码 0x$srvCpuMask"
+                    },
+                    items = SERVER_CPU_MASKS.map { DropdownItem(text = it.second) },
+                    selectedIndex = SERVER_CPU_MASKS.indexOfFirst { it.first == srvCpuMask }.coerceAtLeast(0),
+                    enabled = srvEnabled,
+                    startAction = {
+                        EtaPreferenceIcon(glyph = XuanGlyphType.Device, tint = EtaPreferenceColors.Blue)
+                    },
+                    onSelectedIndexChange = { index ->
+                        srvCpuMask = SERVER_CPU_MASKS[index.coerceIn(0, SERVER_CPU_MASKS.lastIndex)].first
+                        LocalSettings.localCpuMask = srvCpuMask
                         markServerSettingChanged()
                     },
                 )

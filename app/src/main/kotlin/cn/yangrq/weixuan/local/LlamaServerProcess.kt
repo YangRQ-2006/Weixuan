@@ -110,9 +110,24 @@ object LlamaServerProcess {
     var lastFailureReason: String? = null
         private set
 
-    private fun fail(reason: String): Boolean {
+    /** 实际生效的后端：降级发生后可能与设置不同，UI 可据此提示"已降级"。 */
+    @Volatile
+    var activeBackend: LocalBackend? = null
+        private set
+
+    /**
+     * 这次失败是否值得换一个后端再试。
+     *
+     * 只有「后端/设备初始化类」失败置 true：进程提前退出、就绪超时、启动抛异常、
+     * 后端×量化不兼容。内存不足、二进制缺失、端口被占之类换后端也救不回来，保持 false。
+     */
+    @Volatile
+    private var lastFailureRetryable = false
+
+    private fun fail(reason: String, retryOtherBackend: Boolean = false): Boolean {
         loadState = LoadState.FAILED
         lastFailureReason = reason
+        lastFailureRetryable = retryOtherBackend
         Log.e(TAG, "加载失败：$reason")
         return false
     }
@@ -223,8 +238,11 @@ object LlamaServerProcess {
      * 真正要调大必须靠在**冷却状态下**做 A/B 才能确认（当前设备 60~65°C、电池 48°C、
      * 充电中，任何测速都不可信）。
      */
-    private fun threadCount(): Int =
-        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(4, 8)
+    private fun threadCount(): Int {
+        val configured = LocalSettings.localThreads
+        if (configured in 1..8) return configured
+        return (Runtime.getRuntime().availableProcessors() / 2).coerceIn(4, 8)
+    }
 
     /**
      * 串行化「拉起进程」这件事。
@@ -243,7 +261,35 @@ object LlamaServerProcess {
         port: Int,
         contextSize: Int = LocalMemoryModel.DEFAULT_CTX_CAP,
     ): Boolean = synchronized(startLock) {
-        startExclusive(context, modelPath, port, contextSize)
+        val preferred = LocalBackend.fromId(LocalSettings.localBackend)
+        val chain = LocalBackend.startupChain(context, preferred)
+        if (chain.size > 1) {
+            Log.i(TAG, "启动降级链：${chain.joinToString(" → ") { it.id }}")
+        }
+        for ((index, backend) in chain.withIndex()) {
+            val ok = startExclusive(context, modelPath, port, contextSize, backend)
+            if (ok) {
+                activeBackend = backend
+                return@synchronized true
+            }
+            if (!lastFailureRetryable) {
+                // 内存不足 / 二进制缺失 / 参数非法：换后端也一样，别白耗时间。
+                activeBackend = null
+                return@synchronized false
+            }
+            LocalBackend.noteStartupFailure(context, backend, lastFailureReason)
+            val next = chain.getOrNull(index + 1)
+            if (next == null) {
+                activeBackend = null
+                return@synchronized false
+            }
+            Log.w(TAG, "后端 ${backend.id} 启动失败，自动降级到 ${next.id}：$lastFailureReason")
+            // 回落 IDLE，避免 UI 把中间失败态当成最终结果；最终结果由下一次 fail/success 决定。
+            loadState = LoadState.IDLE
+            lastFailureReason = null
+        }
+        activeBackend = null
+        false
     }
 
     private fun startExclusive(
@@ -251,6 +297,7 @@ object LlamaServerProcess {
         modelPath: String,
         port: Int,
         contextSize: Int,
+        backendOverride: LocalBackend? = null,
     ): Boolean {
         if (isRunning()) {
             loadState = LoadState.READY
@@ -263,7 +310,7 @@ object LlamaServerProcess {
         }
         // ── 后端口味解析（2026-10-02）──────────────────────────────────────────
         // 必须在最前面定下"这台机器这次到底用哪个计算单元"，后面的 argv / env 全部由它派生。
-        val backend = LocalBackend.fromId(LocalSettings.localBackend)
+        val backend = backendOverride ?: LocalBackend.fromId(LocalSettings.localBackend)
         val nativeDir = context.applicationInfo.nativeLibraryDir
         Log.i(TAG, "后端口味：${backend.id}（${backend.label}）→ --device ${backend.device}")
         loadState = LoadState.LOADING
@@ -289,7 +336,11 @@ object LlamaServerProcess {
         val verdict = ModelCompat.check(backend, quant)
         Log.i(TAG, "[compat] ${ModelCompat.badgeFull(verdict)}｜${quant?.describe() ?: "量化未知"}")
         if (!verdict.canRun) {
-            return fail("后端「${backend.label}」与本机不兼容：${verdict.headline}。${verdict.detail}")
+            // 换后端可能就能跑（例如某量化在 HTP 上不支持、CPU 支持），值得降级再试。
+            return fail(
+                "后端「${backend.label}」与本机不兼容：${verdict.headline}。${verdict.detail}",
+                retryOtherBackend = true,
+            )
         }
         if (verdict.level == ModelCompat.Level.DEGRADED) {
             Log.w(TAG, "[compat] DEGRADED ${verdict.headline}｜${verdict.detail}")
@@ -485,7 +536,20 @@ object LlamaServerProcess {
             }
         }
 
-        val cmd = listOf(
+        // 绑核（默认关）：toybox taskset 的掩码是十六进制、不带 0x 前缀。
+        // 掩码非法或设备没有 taskset 时静默不绑 —— 绑核是调参，不该成为启动失败的原因。
+        val affinityPrefix = run {
+            val mask = LocalSettings.sanitizedCpuMask()
+            if (mask.isBlank()) return@run emptyList()
+            val taskset = File("/system/bin/taskset")
+            if (!taskset.canExecute()) {
+                Log.w(TAG, "绑核掩码=$mask 但本机无可用 taskset，已忽略")
+                return@run emptyList()
+            }
+            listOf(taskset.absolutePath, mask)
+        }
+
+        val cmd = affinityPrefix + listOf(
             bin.absolutePath,
             "-m", modelPath,
             "--host", listenHost,
@@ -634,6 +698,7 @@ object LlamaServerProcess {
                     return@runCatching fail(
                         "llama-server 进程提前退出（口味 ${backend.id}，多为后端/设备初始化失败）：" +
                             tailText(tail),
+                        retryOtherBackend = true,
                     )
                 }
                 Thread.sleep(500)
@@ -642,9 +707,10 @@ object LlamaServerProcess {
                 "llama-server 就绪超时（${readyBudgetMs / 1000} 秒），可能仍在加载或后端挂起" +
                     "｜健康探测：${lastProbeError.get().ifBlank { "无响应" }}" +
                     tailText(tail),
+                retryOtherBackend = true,
             )
         }.getOrElse {
-            fail("llama-server 启动失败：${it.message}")
+            fail("llama-server 启动失败：${it.message}", retryOtherBackend = true)
         }
     }
 
@@ -661,6 +727,8 @@ object LlamaServerProcess {
         activeSlotName = null
         loadState = LoadState.IDLE
         lastFailureReason = null
+        activeBackend = null
+        lastFailureRetryable = false
         // 保活解除（2026-10-05）：引擎已停 → 收起前台服务、释放唤醒锁、停看门狗，并解除「武装」
         //（避免看门狗把用户/热断路器**有意停掉**的引擎又拉回来）。未开启服务器模式时本调用是 no-op。
         LocalServerKeepAlive.onEngineStopped()

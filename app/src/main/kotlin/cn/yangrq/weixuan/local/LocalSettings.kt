@@ -437,6 +437,39 @@ object LocalSettings {
         "burst",
     )
 
+    // ── 资源档：线程与绑核（2026-12-13，参照 IRIDIS 的资源档）─────────────────
+    // IRIDIS 的实测结论值得抄：8 Elite 上「只绑超大核反而更慢」——decode 的瓶颈是内存带宽，
+    // 多核是为了喂饱内存，不是堆算力。所以这里不预设"越大越快"，只把选择权交出来：
+    // 0 = 沿用旧自动值（availableProcessors/2，收敛到 4~8），非 0 直接作为 `-t`。
+    //
+    // ★ 2026-12-13 真机实测（SM8850 / Spark-X2.5-4B-Q4_K_M / HTP0，591 token 提示，各 2~3 样本）：
+    //   `-t 4` 不绑核  → prefill 709~714 t/s，decode 14~15 t/s
+    //   `-t 6` + fc   → prefill 671~687 t/s，decode 15.3 t/s
+    // 即**多给线程 + 绑到大核反而慢约 4%**。原因与 IRIDIS 的结论一致：HTP 上矩阵乘在 DSP，
+    // CPU 侧只做采样/KV 调度，4 线程已饱和；把进程钉在 cpu2-7 会挤掉 fastrpc 回调线程的调度余量。
+    // 所以默认值刻意保持 0（自动），这项只作为排障/实验用的旋钮暴露给用户。
+    private const val KEY_LOCAL_THREADS = "local_server_threads"
+
+    var localThreads: Int
+        get() = p.getInt(KEY_LOCAL_THREADS, 0).coerceIn(0, 8)
+        set(value) = p.edit().putInt(KEY_LOCAL_THREADS, value.coerceIn(0, 8)).apply()
+
+    /**
+     * 子进程绑核掩码（十六进制，toybox taskset 语法），空 = 不绑。
+     *
+     * 本机实测（SM8850 / 8 核）：`c0` → cpu6-7（两个超大核）、`fc` → cpu2-7（超大核 + 性能核）、
+     * `3f` → cpu0-5（性能核）。默认空，保持改动前行为。
+     */
+    private const val KEY_LOCAL_CPU_MASK = "local_server_cpu_mask"
+
+    var localCpuMask: String
+        get() = p.getString(KEY_LOCAL_CPU_MASK, "").orEmpty().trim()
+        set(value) = p.edit().putString(KEY_LOCAL_CPU_MASK, value.trim()).apply()
+
+    /** 合法掩码校验：1~4 位十六进制。非法值一律当作"不绑"，避免把子进程打挂。 */
+    fun sanitizedCpuMask(): String =
+        localCpuMask.takeIf { it.matches(Regex("[0-9a-fA-F]{1,4}")) } ?: ""
+
     // ── n-gram 投机解码（2026-12-02）────────────────────────────────────────
     // 零额外内存的草稿方式：用上下文里已出现过的 token 片段做候选，再交给目标模型批量验证。
     // 对工具 JSON、代码这类高度重复的输出收益最大；对开放式写作基本无效。
